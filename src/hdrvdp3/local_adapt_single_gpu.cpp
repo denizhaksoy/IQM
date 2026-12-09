@@ -109,7 +109,7 @@ static void trans(vk::CommandBuffer cmd,vk::Image img,vk::ImageLayout oldL,vk::I
   cmd.pipelineBarrier(srcS,dstS,{},{},{},{b});
 }
 GpuFloatBuffer local_adaptation_single_gpu(const IQM::VulkanInstance& instance,
-    vk::Buffer inputAdaptation, unsigned width, unsigned height, float ppd){
+    vk::Buffer inputAdaptation, unsigned width, unsigned height, double ppd){
   if(!inputAdaptation||!width||!height) throw std::invalid_argument("local_adapt gpu: bad input");
   const size_t n=size_t(width)*height; const unsigned bytes=unsigned(n*4);
   auto out=IQM::Bin::VulkanResource::createBuffer(*instance.device(),*instance.physicalDevice(),bytes,vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferSrc|vk::BufferUsageFlagBits::eTransferDst,vk::MemoryPropertyFlagBits::eDeviceLocal); out.first.bindMemory(out.second,0);
@@ -134,7 +134,7 @@ GpuFloatBuffer local_adaptation_single_gpu(const IQM::VulkanInstance& instance,
   return GpuFloatBuffer{std::move(out.first),std::move(out.second),bytes,unsigned(n)};
 }
 std::vector<float> local_adaptation_single_gpu_readback(const IQM::VulkanInstance& instance,
-    vk::Buffer inputAdaptation, unsigned width, unsigned height, float ppd){
+    vk::Buffer inputAdaptation, unsigned width, unsigned height, double ppd){
   auto buf=local_adaptation_single_gpu(instance,inputAdaptation,width,height,ppd);
   auto staging=IQM::Bin::VulkanResource::createBuffer(*instance.device(),*instance.physicalDevice(),buf.bytes,vk::BufferUsageFlagBits::eTransferDst,vk::MemoryPropertyFlagBits::eHostVisible|vk::MemoryPropertyFlagBits::eHostCoherent); staging.first.bindMemory(staging.second,0);
   instance.cmdBuf()->reset(); instance.cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});

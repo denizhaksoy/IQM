@@ -18,7 +18,17 @@ enum class CSFKernelSingle {
     PoolingTerms,
     PoolingReduce,
     FinalScore,
-    RGBResize
+    RGBResize,
+    NativeF64Input,
+    VisibilityBand,
+    Reconstruction,
+    GaussianFFT,
+    Probability,
+    MaxReduce,
+    Laplacian,
+    CivdmLog,
+    CivdmDilate,
+    CivdmProbability
 };
 
 class CSFDispatchSingle {

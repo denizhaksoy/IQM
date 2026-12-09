@@ -9,7 +9,7 @@ GpuFloatBuffer local_adaptation_resident_gpu(const IQM::VulkanInstance& instance
     vk::Buffer inputAdaptation, unsigned width, unsigned height, double ppd,
     const std::filesystem::path& runtime);
 GpuFloatBuffer local_adaptation_single_gpu(const IQM::VulkanInstance& instance,
-    vk::Buffer inputAdaptation, unsigned width, unsigned height, float ppd);
+    vk::Buffer inputAdaptation, unsigned width, unsigned height, double ppd);
 std::vector<float> local_adaptation_single_gpu_readback(const IQM::VulkanInstance& instance,
-    vk::Buffer inputAdaptation, unsigned width, unsigned height, float ppd);
+    vk::Buffer inputAdaptation, unsigned width, unsigned height, double ppd);
 }

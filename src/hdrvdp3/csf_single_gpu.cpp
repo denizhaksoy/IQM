@@ -73,6 +73,33 @@ struct CSFDispatchSingle::Impl {
         unsigned words=0;
 
         switch(kind) {
+        case CSFKernelSingle::CivdmDilate:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "CIVDM dilation requires Float64");
+            filename="civdm_dilate.spv";
+            bindings=2;
+            words=3;
+            break;
+
+        case CSFKernelSingle::CivdmProbability:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "CIVDM probability requires Float64");
+            filename="civdm_probability.spv";
+            bindings=8;
+            words=7;
+            break;
+
+        case CSFKernelSingle::CivdmLog:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "CIVDM log requires Float64");
+            filename="civdm_log.spv";
+            bindings=2;
+            words=1;
+            break;
+
         case CSFKernelSingle::Log:
             if(!fp64 || !p.getFeatures().shaderFloat64)
                 throw std::invalid_argument(
@@ -171,6 +198,75 @@ struct CSFDispatchSingle::Impl {
             filename="pooling_reduce.spv";
             bindings=2;
             words=2;
+            break;
+
+        case CSFKernelSingle::Laplacian:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Laplacian pyramid requires Float64");
+
+            filename="laplacian.spv";
+            bindings=4;
+            words=4;
+            break;
+
+        case CSFKernelSingle::MaxReduce:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Maximum reduction requires Float64");
+
+            filename="max_reduce.spv";
+            bindings=2;
+            words=1;
+            break;
+
+        case CSFKernelSingle::Probability:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Probability requires Float64");
+
+            filename="probability.spv";
+            bindings=2;
+            words=2;
+            break;
+
+        case CSFKernelSingle::GaussianFFT:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Gaussian FFT requires Float64");
+
+            filename="gaussian_fft.spv";
+            bindings=3;
+            words=5;
+            break;
+
+        case CSFKernelSingle::Reconstruction:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Reconstruction requires Float64");
+
+            filename="reconstruction.spv";
+            bindings=5;
+            words=10;
+            break;
+
+        case CSFKernelSingle::VisibilityBand:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument(
+                    "Visibility band requires Float64"
+                );
+
+            filename="visibility_band.spv";
+            bindings=2;
+            words=3;
+            break;
+
+        case CSFKernelSingle::NativeF64Input:
+            if(!fp64 || !p.getFeatures().shaderFloat64)
+                throw std::invalid_argument("Native input requires Float64");
+            filename="native_f64_input.spv";
+            bindings=2;
+            words=1;
             break;
 
         case CSFKernelSingle::RGBResize:

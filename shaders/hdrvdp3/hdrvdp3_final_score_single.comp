@@ -115,12 +115,12 @@ void main() {
 
     precise float divisor=float(pc.bandCount);
 
-    precise float term0=band0.v[0]/divisor;
-    precise float term1=band1.v[0]/divisor;
-    precise float term2=band2.v[0]/divisor;
-    precise float term3=band3.v[0]/divisor;
-    precise float term4=band4.v[0]/divisor;
-    precise float term5=band5.v[0]/divisor;
+    precise float term0=float(double(band0.v[0])/double(divisor));
+    precise float term1=float(double(band1.v[0])/double(divisor));
+    precise float term2=float(double(band2.v[0])/double(divisor));
+    precise float term3=float(double(band3.v[0])/double(divisor));
+    precise float term4=float(double(band4.v[0])/double(divisor));
+    precise float term5=float(double(band5.v[0])/double(divisor));
 
     error=error+term0;
     error=error+term1;

@@ -52,11 +52,18 @@
 #endif
 void printHelp() {
 #ifdef IQM_HDRVDP3_DELIVERY_ONLY
-    std::cout<<"IQM HDR-VDP-3 hybrid delivery (CPU/Vulkan; not fully GPU)\n"
+    std::cout<<"IQM HDR-VDP-3 HDR delivery\n"
       <<"--method HDRVDP3 --input TEST.png --ref REFERENCE.png\n"
-      <<"--hdrvdp3-profile live-hybrid --hdrvdp3-encoding pq-bt2020-rgb16\n"
-      <<"--hdrvdp3-runtime DIR --hdrvdp3-fftw DLL --hdrvdp3-ppd NUMBER\n"
-      <<"--hdrvdp3-export FRESH_DIR [--hdrvdp3-cpu-sp0] [--enable-validation]\n";
+      <<"--hdrvdp3-encoding pq-bt2020-rgb16 --hdrvdp3-runtime DIR\n"
+      <<"--hdrvdp3-export FRESH_DIR [--enable-validation]\n"
+      <<"Hybrid profile (CPU/Vulkan):\n"
+      <<"  --hdrvdp3-profile live-hybrid --hdrvdp3-fftw DLL --hdrvdp3-ppd NUMBER\n"
+      <<"  [--hdrvdp3-cpu-sp0]\n"
+      <<"Strict resident GPU profile:\n"
+      <<"  --hdrvdp3-profile live-full-gpu --hdrvdp3-ppd 62.729130063099447\n"
+      <<"  No FFTW or CPU SP0; fixed age24/OLED, ambient200lux, peak2000cd/m2.\n"
+      <<"  Supported reference sizes: 960x540, 1920x1080, 3840x2160.\n"
+      <<"  CPU image decoding, parameter preparation and output I/O remain.\n";
 #else
     std::cout << "IQM - Application for computing image quality metrics.\n"
     << "Usage: IQM --method METHOD --input INPUT --ref REF [--output OUTPUT]\n\n"
@@ -96,6 +103,15 @@ void printHelp() {
     << "    --hdrvdp3-runtime DIR --hdrvdp3-fftw DLL --hdrvdp3-ppd NUMBER\n"
     << "    --hdrvdp3-export FRESH_DIR; age24/OLED, ambient200lux, peak2000cd/m2.\n"
     << "    Vulkan matrices/masks/resize/L+M/padding; CPU FFT/JND/pyramid/quality.\n"
+    << "HDRVDP3 strict resident GPU profile (RGB16 PQ BT2020 PNGs):\n"
+    << "    --hdrvdp3-profile live-full-gpu --hdrvdp3-encoding pq-bt2020-rgb16\n"
+    << "    --hdrvdp3-runtime DIR --hdrvdp3-ppd 62.729130063099447\n"
+    << "    --hdrvdp3-export FRESH_DIR [--enable-validation]\n"
+    << "    No FFTW, CPU SP0 or manual GPU environment flags required.\n"
+    << "    Fixed age24/OLED, ambient200lux, peak2000cd/m2.\n"
+    << "    Supported reference sizes: 960x540, 1920x1080, 3840x2160.\n"
+    << "    Metric computation uses the strict resident Vulkan path.\n"
+    << "    CPU image decoding, parameter preparation and output I/O remain.\n"
     << "PSNR:\n"
     << "    --psnr-variant <VAR> : One of `rgb`, `luma` or `yuv`\n"
     << "FLIP:\n"
@@ -128,12 +144,14 @@ int main(const int argc, const char **argv) {
     std::cout << "[DEBUG] Method parsed: " << static_cast<int>(args->method) << std::endl;
 
 #if COMPILE_HDRVDP3
-    if(args->hdrvdp3Quality&&args->hdrvdp3Quality->profile=="live-hybrid"){
+    if(args->hdrvdp3Quality&&
+       (args->hdrvdp3Quality->profile=="live-hybrid"||
+        args->hdrvdp3Quality->profile=="live-full-gpu")){
 #ifdef IQM_HDRVDP3_LIVE_CLI
         try{return IQM::Bin::run_hdrvdp3_live_quality_cli(*args);}
         catch(const std::exception& e){std::cerr<<e.what()<<'\n';return -1;}
 #else
-        std::cerr<<"live-hybrid is not available in this build\n";return -1;
+        std::cerr<<args->hdrvdp3Quality->profile<<" is not available in this build\n";return -1;
 #endif
     }
 #ifndef IQM_HDRVDP3_DELIVERY_ONLY
@@ -144,7 +162,7 @@ int main(const int argc, const char **argv) {
 #endif
 #endif
 #ifdef IQM_HDRVDP3_DELIVERY_ONLY
-    std::cerr<<"This delivery build requires --method HDRVDP3 --hdrvdp3-profile live-hybrid\n";return -1;
+    std::cerr<<"This delivery build requires --method HDRVDP3 --hdrvdp3-profile live-hybrid or live-full-gpu\n";return -1;
 #else
     IQM::Bin::FileMatcher matcher;
     const auto matches = matcher.match(args.value());

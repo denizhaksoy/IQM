@@ -3,17 +3,19 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <cstdint>
 #include <IQM/hdrvdp3/optical_mtf_gpu.h>
 #include <IQM/hdrvdp3/pq_display_single_gpu.h>
-#include <IQM/hdrvdp3/local_adapt.h>
+#include <IQM/hdrvdp3/gaussian_fft_gpu.h>
 #include <IQM/base/vulkan_runtime.h>
 #include <vulkan_instance.h>
 #include <vulkan_res.h>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
+namespace fs=std::filesystem;
 namespace IQM::HDRVDP3 {
 static bool supports_resident_optical(unsigned width, unsigned height, double ppd) {
     return width == 3840 && height == 2160 && std::isfinite(ppd)
@@ -87,22 +89,70 @@ GpuFloatBuffer filter_optical_rgb_resident_gpu(const IQM::VulkanInstance& instan
         b.fftStatus=reg(fftStatus,4); b.productStatus=reg(productStatus,4);
         jobs.push_back(std::make_unique<ResidentOpticalNarrowing>(dev,phys,b,shaders));
     }
-    instance.cmdBuf()->reset();
-    instance.cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    vk::CommandBuffer cmd=*instance.cmdBuf();
-    cmd.copyBuffer(*staging.first,*filter.first,{vk::BufferCopy{0,0,realBytes}});
-    auto barrier=[&](){
-        vk::MemoryBarrier b{.srcAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
-            .dstAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite};
-        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,vk::PipelineStageFlagBits::eAllCommands,{}, {b},{},{});
+    auto submitAndWait=[&](vk::CommandBuffer cmd){
+        instance.cmdBuf()->end();
+
+        vk::raii::Fence fence(
+            dev,vk::FenceCreateInfo{});
+
+        instance.queue()->submit(
+            vk::SubmitInfo{
+                .commandBufferCount=1,
+                .pCommandBuffers=&cmd
+            },fence);
+
+        instance.waitForFence(fence);
+        instance.cmdBuf()->reset();
     };
-    barrier();
-    for(const auto& job:jobs){job->record(cmd); barrier();}
-    instance.cmdBuf()->end();
-    vk::raii::Fence fence(dev,vk::FenceCreateInfo{});
-    instance.queue()->submit(vk::SubmitInfo{.commandBufferCount=1,.pCommandBuffers=&cmd},fence);
-    instance.waitForFence(fence);
-    instance.cmdBuf()->reset();
+
+    auto beginCommands=[&](){
+        instance.cmdBuf()->reset();
+
+        instance.cmdBuf()->begin(
+            vk::CommandBufferBeginInfo{
+                .flags=vk::CommandBufferUsageFlagBits::
+                    eOneTimeSubmit
+            });
+
+        return vk::CommandBuffer(*instance.cmdBuf());
+    };
+
+    auto barrier=[&](vk::CommandBuffer cmd){
+        vk::MemoryBarrier b{
+            .srcAccessMask=
+                vk::AccessFlagBits::eMemoryRead |
+                vk::AccessFlagBits::eMemoryWrite,
+            .dstAccessMask=
+                vk::AccessFlagBits::eMemoryRead |
+                vk::AccessFlagBits::eMemoryWrite
+        };
+
+        cmd.pipelineBarrier(
+            vk::PipelineStageFlagBits::eAllCommands,
+            vk::PipelineStageFlagBits::eAllCommands,
+            {},{b},{},{});
+    };
+
+    {
+        auto cmd=beginCommands();
+
+        cmd.copyBuffer(
+            *staging.first,*filter.first,
+            {vk::BufferCopy{0,0,realBytes}});
+
+        barrier(cmd);
+        submitAndWait(cmd);
+    }
+
+    for(unsigned ch=0;ch<jobs.size();++ch){
+        auto cmd=beginCommands();
+
+        barrier(cmd);
+        jobs[ch]->record(cmd);
+        barrier(cmd);
+
+        submitAndWait(cmd);
+    }
     return GpuFloatBuffer{std::move(output.first),std::move(output.second),static_cast<unsigned>(rgbBytes),static_cast<unsigned>(3*N)};
 }
 
@@ -115,34 +165,174 @@ static void transition(vk::CommandBuffer cmd, vk::Image img, vk::ImageLayout old
   std::array<vk::ImageMemoryBarrier,1> bs{b}; cmd.pipelineBarrier(srcS,dstS,{}, {}, {}, bs);
 }
 GpuFloatBuffer filter_optical_rgb_single_gpu(const IQM::VulkanInstance& instance,
-    vk::Buffer inputRgb, unsigned width, unsigned height, float ppd){
+    vk::Buffer inputRgb, unsigned width, unsigned height, double ppd){
   if(!inputRgb||!width||!height) throw std::invalid_argument("optical gpu: bad input");
-  const size_t n=size_t(width)*height; const unsigned bytes=unsigned(n*4);
-  auto out=IQM::Bin::VulkanResource::createBuffer(*instance.device(),*instance.physicalDevice(),bytes*3,vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferSrc|vk::BufferUsageFlagBits::eTransferDst,vk::MemoryPropertyFlagBits::eDeviceLocal); out.first.bindMemory(out.second,0);
-  LocalAdaptFFT fft(*instance.device(),*instance.physicalDevice());
-  for(unsigned ch=0; ch<3; ++ch){
-    auto inImg=makeR32Image(instance,width,height); auto outImg=makeR32Image(instance,width,height);
-    instance.cmdBuf()->reset(); instance.cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-    vk::CommandBuffer cmd=*instance.cmdBuf();
-    transition(cmd,*inImg.image,vk::ImageLayout::eUndefined,vk::ImageLayout::eGeneral,{},vk::AccessFlagBits::eTransferWrite,vk::PipelineStageFlagBits::eTopOfPipe,vk::PipelineStageFlagBits::eTransfer);
-    transition(cmd,*outImg.image,vk::ImageLayout::eUndefined,vk::ImageLayout::eGeneral,{},vk::AccessFlagBits::eShaderWrite,vk::PipelineStageFlagBits::eTopOfPipe,vk::PipelineStageFlagBits::eComputeShader);
-    vk::BufferImageCopy bic{.bufferOffset=size_t(ch)*bytes,.bufferRowLength=0,.bufferImageHeight=0,.imageSubresource={vk::ImageAspectFlagBits::eColor,0,0,1},.imageOffset={0,0,0},.imageExtent={width,height,1}};
-    cmd.copyBufferToImage(inputRgb,*inImg.image,vk::ImageLayout::eGeneral,{bic});
-    transition(cmd,*inImg.image,vk::ImageLayout::eGeneral,vk::ImageLayout::eGeneral,vk::AccessFlagBits::eTransferWrite,vk::AccessFlagBits::eShaderRead,vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eComputeShader);
-    LocalAdaptFFTInput in{.device=instance.device(),.physicalDevice=instance.physicalDevice(),.cmdBuf=instance.cmdBuf().get(),.cmdPool=instance.cmdPool().get(),.queue=instance.queue().get(),.ivInput=&inImg.imageView,.ivOutput=&outImg.imageView,.ppd=ppd,.mode=FFTFilterMode::OpticalMTF,.columnFirst=false,.useTwiddleLUT=false,.referenceShaderPath="",.referenceMathDirectory="",.traceBuffer=nullptr,.width=width,.height=height};
-    fft.compute(in);
-    vk::ImageMemoryBarrier outReady{.srcAccessMask=vk::AccessFlagBits::eShaderWrite,.dstAccessMask=vk::AccessFlagBits::eTransferRead,.oldLayout=vk::ImageLayout::eGeneral,.newLayout=vk::ImageLayout::eGeneral,.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.image=*outImg.image,.subresourceRange={vk::ImageAspectFlagBits::eColor,0,1,0,1}};
-    std::array<vk::ImageMemoryBarrier,1> ors{outReady}; cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,vk::PipelineStageFlagBits::eTransfer,{}, {}, {}, ors);
-    cmd.copyImageToBuffer(*outImg.image,vk::ImageLayout::eGeneral,out.first,{bic});
-    vk::MemoryBarrier hostDone{.srcAccessMask=vk::AccessFlagBits::eTransferWrite,.dstAccessMask=vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eTransferRead};
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eComputeShader|vk::PipelineStageFlagBits::eTransfer,{},{hostDone},{},{});
-    instance.cmdBuf()->end(); vk::CommandBuffer c=*instance.cmdBuf(); vk::raii::Fence f(*instance.device(),vk::FenceCreateInfo{}); instance.queue()->submit(vk::SubmitInfo{.commandBufferCount=1,.pCommandBuffers=&c},f); instance.waitForFence(f);
+  const size_t n=size_t(width)*height;
+  const unsigned pw=width*2u, ph=height*2u;
+  const size_t pn=size_t(pw)*ph;
+  const unsigned channelBytes=unsigned(n*4);
+  const unsigned spectrumBytes=unsigned(pn*16);
+  const unsigned mtfBytes=unsigned(pn*8);
+  const auto& dev=*instance.device();
+  const auto& phys=*instance.physicalDevice();
+  const auto limits=phys.getProperties().limits;
+  if(spectrumBytes>limits.maxStorageBufferRange)
+    throw std::runtime_error("Optical FP64: spectrum buffer too large");
+  using R=IQM::GPU::VulkanRuntime;
+  namespace fs=std::filesystem;
+  auto makeBuffer=[&](size_t bytes,bool host=false){
+    auto usage=vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferSrc|vk::BufferUsageFlagBits::eTransferDst;
+    vk::MemoryPropertyFlags props=host?(vk::MemoryPropertyFlagBits::eHostVisible|vk::MemoryPropertyFlagBits::eHostCoherent):vk::MemoryPropertyFlags(vk::MemoryPropertyFlagBits::eDeviceLocal);
+    auto b=IQM::Bin::VulkanResource::createBuffer(dev,phys,unsigned(bytes),usage,props);
+    b.first.bindMemory(b.second,0);
+    return b;
+  };
+  auto output=makeBuffer(channelBytes*3);
+  // Generate FP64 MTF filter (row-major), transpose to column-major.
+  std::vector<double> mtfRow(pn);
+  generate_mtf_filter(mtfRow.data(),pw,ph,ppd);
+  std::vector<double> mtfCol(pn);
+  for(unsigned x=0;x<pw;++x)for(unsigned y=0;y<ph;++y)
+    mtfCol[size_t(x)*ph+y]=mtfRow[size_t(y)*pw+x];
+  auto mtfBuf=makeBuffer(mtfBytes,true);
+  {
+    void* p=mtfBuf.second.mapMemory(0,mtfBytes);
+    std::memcpy(p,mtfCol.data(),mtfBytes);
+    mtfBuf.second.unmapMemory();
+  }
+  // Load SPIR-V shader.
+  auto shaderPath=fs::absolute(fs::path("shaders/hdrvdp3/hdrvdp3_optical_fft64.comp.spv"));
+  if(!fs::exists(shaderPath))
+    shaderPath=fs::absolute(fs::path("runtime/optical_fft64.spv"));
+  std::ifstream shaderFile(shaderPath,std::ios::binary|std::ios::ate);
+  if(!shaderFile) throw std::runtime_error("Cannot open optical FFT64 shader");
+  auto sz=shaderFile.tellg();
+  std::vector<uint32_t> code(size_t(sz)/4);
+  shaderFile.seekg(0);
+  shaderFile.read(reinterpret_cast<char*>(code.data()),sz);
+  shaderFile.close();
+  auto mod=R::createShaderModule(dev,code);
+  auto descLayout=R::createDescLayout(dev,{
+    {vk::DescriptorType::eStorageBuffer,1},
+    {vk::DescriptorType::eStorageBuffer,1},
+    {vk::DescriptorType::eStorageBuffer,1},
+    {vk::DescriptorType::eStorageBuffer,1}});
+  auto plRange=R::createPushConstantRange(20);
+  auto pipelineLayout=R::createPipelineLayout(dev,{*descLayout},plRange);
+  auto pipe=R::createComputePipeline(dev,mod,pipelineLayout);
+  auto pool=R::createDescPool(dev,30,{{vk::DescriptorType::eStorageBuffer,120}});
+  std::array<vk::DescriptorSetLayout,3> layouts{*descLayout,*descLayout,*descLayout};
+  auto sets=vk::raii::DescriptorSets(dev,vk::DescriptorSetAllocateInfo{.descriptorPool=*pool,.descriptorSetCount=3,.pSetLayouts=layouts.data()});
+  auto barrier=[&](vk::CommandBuffer cmd){
+    vk::MemoryBarrier b{
+      .srcAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite,
+      .dstAccessMask=vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,vk::PipelineStageFlagBits::eAllCommands,{},{b},{},{});
+  };
+  auto submitAndWait=[&](vk::CommandBuffer cmd){
+    instance.cmdBuf()->end();
+    vk::raii::Fence fence(dev,vk::FenceCreateInfo{});
+    instance.queue()->submit(vk::SubmitInfo{.commandBufferCount=1,.pCommandBuffers=&cmd},fence);
+    instance.waitForFence(fence);
+    instance.cmdBuf()->reset();
+  };
+  auto beginCommands=[&](){
+    instance.cmdBuf()->reset();
+    instance.cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    return vk::CommandBuffer(*instance.cmdBuf());
+  };
+  auto bindSet=[&](unsigned setIdx,
+                   vk::Buffer buf0,unsigned b0Offset,unsigned b0Bytes,
+                   vk::Buffer buf1,unsigned b1Offset,unsigned b1Bytes,
+                   vk::Buffer buf2,unsigned b2Offset,unsigned b2Bytes,
+                   vk::Buffer buf3,unsigned b3Offset,unsigned b3Bytes){
+    std::vector<vk::DescriptorBufferInfo> i0{{buf0,b0Offset,b0Bytes}};
+    std::vector<vk::DescriptorBufferInfo> i1{{buf1,b1Offset,b1Bytes}};
+    std::vector<vk::DescriptorBufferInfo> i2{{buf2,b2Offset,b2Bytes}};
+    std::vector<vk::DescriptorBufferInfo> i3{{buf3,b3Offset,b3Bytes}};
+    std::vector<vk::WriteDescriptorSet> writes;
+    writes.push_back(R::createWriteSet(*sets[setIdx],0,i0));
+    writes.push_back(R::createWriteSet(*sets[setIdx],1,i1));
+    writes.push_back(R::createWriteSet(*sets[setIdx],2,i2));
+    writes.push_back(R::createWriteSet(*sets[setIdx],3,i3));
+    dev.updateDescriptorSets(writes,{});
+  };
+  auto dispatch=[&](vk::CommandBuffer cmd,unsigned setIdx,uint32_t mode){
+    uint32_t groups=(pn+63u)/64u;
+    uint32_t gx=std::min(groups,limits.maxComputeWorkGroupCount[0]);
+    uint32_t gy=(groups+gx-1u)/gx;
+    std::array<uint32_t,5> push={pw,ph,width,height,mode};
+    cmd.pushConstants(*pipelineLayout,vk::ShaderStageFlagBits::eCompute,0,20u,push.data());
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute,*pipe);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute,*pipelineLayout,0,{*sets[setIdx]},{});
+    cmd.dispatch(gx,gy,1);
+  };
+  for(unsigned ch=0;ch<3;++ch){
+    auto inPlane=makeBuffer(channelBytes,true);
+    auto spectrum=makeBuffer(spectrumBytes);
+    auto outPlane=makeBuffer(channelBytes);
+    ResidentGaussianFFT64 gfft(dev,phys,*(*instance.queue()),*(*instance.cmdPool()),
+      *spectrum.first,spectrumBytes,pw,ph,1u);
+    // Copy input channel from inputRgb to inPlane staging buffer.
+    {
+      auto cmd=beginCommands();
+      vk::BufferCopy copy{.srcOffset=size_t(ch)*channelBytes,.dstOffset=0,.size=channelBytes};
+      cmd.copyBuffer(inputRgb,*inPlane.first,{copy});
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Mode 0: prepare - float input -> padded double complex (symmetric pad).
+    {
+      auto cmd=beginCommands();
+      bindSet(0,*inPlane.first,0,channelBytes,*spectrum.first,0,spectrumBytes,*mtfBuf.first,0,mtfBytes,*outPlane.first,0,channelBytes);
+      dispatch(cmd,0,0u);
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Forward FP64 FFT.
+    {
+      auto cmd=beginCommands();
+      gfft.recordForward(cmd);
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Mode 1: MTF multiply.
+    {
+      auto cmd=beginCommands();
+      bindSet(1,*spectrum.first,0,spectrumBytes,*spectrum.first,0,spectrumBytes,*mtfBuf.first,0,mtfBytes,*outPlane.first,0,channelBytes);
+      dispatch(cmd,1,1u);
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Inverse FP64 FFT.
+    {
+      auto cmd=beginCommands();
+      gfft.recordInverse(cmd);
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Mode 2: finish - crop, clamp, write float row-major.
+    {
+      auto cmd=beginCommands();
+      bindSet(2,*inPlane.first,0,channelBytes,*spectrum.first,0,spectrumBytes,*mtfBuf.first,0,mtfBytes,*outPlane.first,0,channelBytes);
+      dispatch(cmd,2,2u);
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
+    // Copy output plane to final RGB buffer.
+    {
+      auto cmd=beginCommands();
+      vk::BufferCopy copy{.srcOffset=0,.dstOffset=size_t(ch)*channelBytes,.size=channelBytes};
+      cmd.copyBuffer(*outPlane.first,output.first,{copy});
+      barrier(cmd);
+      submitAndWait(cmd);
+    }
   }
   instance.cmdBuf()->reset();
-  return GpuFloatBuffer{std::move(out.first),std::move(out.second),bytes*3,unsigned(n*3)};
+  return GpuFloatBuffer{std::move(output.first),std::move(output.second),channelBytes*3,unsigned(n*3)};
 }
 std::vector<float> filter_optical_rgb_single_gpu_readback(const IQM::VulkanInstance& instance,
-    vk::Buffer inputRgb, unsigned width, unsigned height, float ppd){
+    vk::Buffer inputRgb, unsigned width, unsigned height, double ppd){
   auto buf=filter_optical_rgb_single_gpu(instance,inputRgb,width,height,ppd);
   auto staging=IQM::Bin::VulkanResource::createBuffer(*instance.device(),*instance.physicalDevice(),buf.bytes,vk::BufferUsageFlagBits::eTransferDst,vk::MemoryPropertyFlagBits::eHostVisible|vk::MemoryPropertyFlagBits::eHostCoherent); staging.first.bindMemory(staging.second,0);
   instance.cmdBuf()->reset(); instance.cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});

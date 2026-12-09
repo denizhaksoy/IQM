@@ -17,3 +17,9 @@ shaders_out/***/*.inc
 /*.obj
 /*.exe
 /*.log
+
+# Local diagnostic build directories
+/build-*/
+
+# Generated shader binaries
+/shaders_out/

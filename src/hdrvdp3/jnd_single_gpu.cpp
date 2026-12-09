@@ -1,3 +1,4 @@
+#include <array>
 #include <IQM/hdrvdp3/jnd_single_gpu.h>
 #include <IQM/hdrvdp3/jnd.h>
 #include <IQM/base/vulkan_runtime.h>
@@ -100,13 +101,420 @@ GpuFloatBuffer rgb_to_jnd_response_single_gpu_device_diag(const IQM::VulkanInsta
 }
 } // namespace
 
+namespace {
+
+GpuFloatBuffer jnd_resident_impl(
+    const IQM::VulkanInstance& instance,
+    const std::string& shader,
+    vk::Buffer lmsrClamped,
+    vk::Buffer adaptation,
+    unsigned width,
+    unsigned height,
+    double area,
+    double age,
+    double sensitivityCorrection)
+{
+    using IQM::GPU::VulkanRuntime;
+
+    const size_t n=size_t(width)*height;
+    const auto& device=*instance.device();
+    const auto& physical=*instance.physicalDevice();
+
+    if(!physical.getFeatures().shaderFloat64)
+        throw std::runtime_error("Resident JND requires FP64");
+
+    auto makeBuffer=[&](size_t bytes,bool host){
+        auto b=IQM::Bin::VulkanResource::createBuffer(
+            device,physical,bytes,
+            vk::BufferUsageFlagBits::eStorageBuffer |
+            vk::BufferUsageFlagBits::eTransferSrc |
+            vk::BufferUsageFlagBits::eTransferDst,
+            host ?
+                vk::MemoryPropertyFlagBits::eHostVisible |
+                vk::MemoryPropertyFlagBits::eHostCoherent :
+                vk::MemoryPropertyFlagBits::eDeviceLocal);
+        b.first.bindMemory(b.second,0);
+        return b;
+    };
+
+    auto upload=[&](const std::vector<float>& values){
+        auto b=makeBuffer(values.size()*4,true);
+        void* p=b.second.mapMemory(0,values.size()*4);
+        std::memcpy(p,values.data(),values.size()*4);
+        b.second.unmapMemory();
+        return b;
+    };
+
+    JNDParameters params{};
+    params.sensitivity_correction=sensitivityCorrection;
+    const auto lut=create_jnd_lut(params);
+
+    std::vector<float> grid(2048),cone(2048),rod(2048);
+    std::vector<float> cs(2047),rs(2047);
+
+    for(size_t i=0;i<2048;++i){
+        grid[i]=float(lut.log_luminance[i]);
+        cone[i]=float(lut.cone[i]);
+        rod[i]=float(lut.rod[i]);
+
+        if(i+1<2048){
+            const double dx=
+                lut.log_luminance[i+1]-
+                lut.log_luminance[i];
+
+            cs[i]=float(
+                (lut.cone[i+1]-lut.cone[i])/dx);
+            rs[i]=float(
+                (lut.rod[i+1]-lut.rod[i])/dx);
+        }
+    }
+
+    auto bGrid=upload(grid);
+    auto bCone=upload(cone);
+    auto bRod=upload(rod);
+    auto bCS=upload(cs);
+    auto bRS=upload(rs);
+
+    auto bPupil=makeBuffer(12,false);
+    auto bOutput=makeBuffer(n*4,false);
+
+    const auto runtime=
+        std::filesystem::path(shader).parent_path();
+
+    auto dispatch=[&](
+        const char* filename,
+        const std::vector<vk::DescriptorBufferInfo>& infos,
+        const std::array<uint32_t,4>& push,
+        uint32_t gx,uint32_t gy)
+    {
+        std::ifstream file(
+            runtime/filename,
+            std::ios::binary|std::ios::ate);
+
+        const auto len=file.tellg();
+
+        if(len<=0||len%4)
+            throw std::runtime_error("Resident JND shader missing");
+
+        std::vector<uint32_t> code(size_t(len)/4);
+        file.seekg(0);
+        file.read(reinterpret_cast<char*>(code.data()),len);
+
+        if(!file||code[0]!=0x07230203u)
+            throw std::runtime_error("Invalid JND SPIR-V");
+
+        auto module=VulkanRuntime::createShaderModule(
+            device,code);
+
+        std::vector<std::pair<vk::DescriptorType,uint32_t>>
+            bindings(infos.size(),
+                {vk::DescriptorType::eStorageBuffer,1});
+
+        auto setLayout=VulkanRuntime::createDescLayout(
+            device,bindings);
+
+        auto layout=VulkanRuntime::createPipelineLayout(
+            device,{*setLayout},
+            VulkanRuntime::createPushConstantRange(16));
+
+        auto pipeline=VulkanRuntime::createComputePipeline(
+            device,module,layout);
+
+        auto pool=VulkanRuntime::createDescPool(
+            device,1,{{vk::DescriptorType::eStorageBuffer,
+                       uint32_t(infos.size())}});
+
+        const vk::DescriptorSetLayout raw=*setLayout;
+
+        auto sets=vk::raii::DescriptorSets(
+            device,vk::DescriptorSetAllocateInfo{
+                .descriptorPool=*pool,
+                .descriptorSetCount=1,
+                .pSetLayouts=&raw});
+
+        std::vector<vk::WriteDescriptorSet> writes;
+        writes.reserve(infos.size());
+
+        for(uint32_t i=0;i<infos.size();++i){
+            writes.push_back({
+                .dstSet=*sets[0],
+                .dstBinding=i,
+                .descriptorCount=1,
+                .descriptorType=vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo=&infos[i]});
+        }
+
+        device.updateDescriptorSets(writes,{});
+
+        instance.cmdBuf()->reset();
+        instance.cmdBuf()->begin(
+            vk::CommandBufferBeginInfo{
+                .flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+
+        vk::MemoryBarrier pre{
+            .srcAccessMask=vk::AccessFlagBits::eMemoryWrite,
+            .dstAccessMask=vk::AccessFlagBits::eShaderRead |
+                           vk::AccessFlagBits::eShaderWrite};
+
+        instance.cmdBuf()->pipelineBarrier(
+            vk::PipelineStageFlagBits::eAllCommands,
+            vk::PipelineStageFlagBits::eComputeShader,
+            {},{pre},{},{});
+
+        instance.cmdBuf()->bindPipeline(
+            vk::PipelineBindPoint::eCompute,*pipeline);
+
+        instance.cmdBuf()->bindDescriptorSets(
+            vk::PipelineBindPoint::eCompute,
+            *layout,0,{*sets[0]},{});
+
+        instance.cmdBuf()->pushConstants<
+            std::array<uint32_t,4>>(
+                *layout,vk::ShaderStageFlagBits::eCompute,
+                0,push);
+
+        instance.cmdBuf()->dispatch(gx,gy,1);
+
+        vk::MemoryBarrier post{
+            .srcAccessMask=vk::AccessFlagBits::eShaderWrite,
+            .dstAccessMask=vk::AccessFlagBits::eShaderRead |
+                           vk::AccessFlagBits::eTransferRead};
+
+        instance.cmdBuf()->pipelineBarrier(
+            vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eComputeShader |
+            vk::PipelineStageFlagBits::eTransfer,
+            {},{post},{},{});
+
+        instance.cmdBuf()->end();
+
+        vk::CommandBuffer cmd=*instance.cmdBuf();
+        vk::raii::Fence fence(device,vk::FenceCreateInfo{});
+
+        instance.queue()->submit(
+            vk::SubmitInfo{
+                .commandBufferCount=1,
+                .pCommandBuffers=&cmd},fence);
+
+        instance.waitForFence(fence);
+        instance.cmdBuf()->reset();
+    };
+
+    dispatch("pupil_resident.spv",
+        {
+            {adaptation,0,n*4},
+            {*bPupil.first,0,12}
+        },
+        {
+            width,height,
+            std::bit_cast<uint32_t>(float(area)),
+            std::bit_cast<uint32_t>(float(age))
+        },1,1);
+
+    const uint32_t groups=uint32_t((n+63)/64);
+    const auto limits=physical.getProperties().limits;
+
+    const uint32_t gx=std::min(
+        groups,std::min(32768u,
+        limits.maxComputeWorkGroupCount[0]));
+
+    const uint32_t gy=(groups+gx-1)/gx;
+
+    if(gy>limits.maxComputeWorkGroupCount[1])
+        throw std::runtime_error("JND dispatch exceeds limits");
+
+    dispatch("jnd_resident.spv",
+        {
+            {lmsrClamped,0,4*n*4},
+            {*bGrid.first,0,2048*4},
+            {*bCone.first,0,2048*4},
+            {*bRod.first,0,2048*4},
+            {*bCS.first,0,2047*4},
+            {*bRS.first,0,2047*4},
+            {*bPupil.first,0,12},
+            {*bOutput.first,0,n*4}
+        },
+        {
+            uint32_t(n),
+            std::bit_cast<uint32_t>(
+                float(std::pow(10.,lut.log_luminance.front()))),
+            std::bit_cast<uint32_t>(
+                float(std::pow(10.,lut.log_luminance.back()))),
+            2048u
+        },gx,gy);
+
+    // Optional validation-only readbacks.
+    // Disabled during normal metric execution.
+    const char* diagnosticDir =
+        std::getenv("IQM_HDRVDP3_RESIDENT_JND_DIAG");
+
+    if(diagnosticDir &&
+       *diagnosticDir &&
+       sensitivityCorrection == 0.2501039518897)
+    {
+        static unsigned diagnosticCall=0;
+        const unsigned call=diagnosticCall++;
+
+        const auto outDir=
+            std::filesystem::path(diagnosticDir);
+
+        std::filesystem::create_directories(outDir);
+
+        auto dump=[&](vk::Buffer source,
+                      size_t bytes,
+                      const char* name)
+        {
+            auto staging=IQM::Bin::VulkanResource::createBuffer(
+                device,physical,bytes,
+                vk::BufferUsageFlagBits::eTransferDst,
+                vk::MemoryPropertyFlagBits::eHostVisible |
+                vk::MemoryPropertyFlagBits::eHostCoherent);
+
+            staging.first.bindMemory(staging.second,0);
+
+            instance.cmdBuf()->reset();
+            instance.cmdBuf()->begin(
+                vk::CommandBufferBeginInfo{
+                    .flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+
+            vk::MemoryBarrier pre{
+                .srcAccessMask=vk::AccessFlagBits::eMemoryWrite,
+                .dstAccessMask=vk::AccessFlagBits::eTransferRead};
+
+            instance.cmdBuf()->pipelineBarrier(
+                vk::PipelineStageFlagBits::eAllCommands,
+                vk::PipelineStageFlagBits::eTransfer,
+                {},{pre},{},{});
+
+            instance.cmdBuf()->copyBuffer(
+                source,*staging.first,
+                {vk::BufferCopy{0,0,bytes}});
+
+            vk::MemoryBarrier post{
+                .srcAccessMask=vk::AccessFlagBits::eTransferWrite,
+                .dstAccessMask=vk::AccessFlagBits::eHostRead};
+
+            instance.cmdBuf()->pipelineBarrier(
+                vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eHost,
+                {},{post},{},{});
+
+            instance.cmdBuf()->end();
+
+            vk::CommandBuffer cmd=*instance.cmdBuf();
+
+            vk::raii::Fence fence(
+                device,vk::FenceCreateInfo{});
+
+            instance.queue()->submit(
+                vk::SubmitInfo{
+                    .commandBufferCount=1,
+                    .pCommandBuffers=&cmd},fence);
+
+            instance.waitForFence(fence);
+
+            const auto path=outDir/
+                (std::string(name)+"_call"+
+                 std::to_string(call)+".f32");
+
+            std::ofstream stream(path,std::ios::binary);
+
+            if(!stream)
+                throw std::runtime_error("JND diagnostic open failed");
+
+            void* mapped=staging.second.mapMemory(0,bytes);
+
+            stream.write(
+                static_cast<const char*>(mapped),
+                static_cast<std::streamsize>(bytes));
+
+            staging.second.unmapMemory();
+
+            if(!stream)
+                throw std::runtime_error("JND diagnostic write failed");
+
+            instance.cmdBuf()->reset();
+        };
+
+        dump(lmsrClamped,4*n*4,"lmsr");
+        dump(adaptation,n*4,"adaptation");
+        dump(*bPupil.first,12,"pupil");
+        dump(*bOutput.first,n*4,"jnd");
+
+        std::ofstream meta(outDir/
+            ("meta_call"+std::to_string(call)+".txt"));
+
+        meta<<std::setprecision(17)
+            <<"width="<<width<<"\n"
+            <<"height="<<height<<"\n"
+            <<"area="<<area<<"\n"
+            <<"age="<<age<<"\n"
+            <<"sensitivity="<<sensitivityCorrection<<"\n";
+
+        auto dumpLut=[&](const auto& values,const char* name)
+        {
+            std::ofstream stream(outDir/
+                (std::string(name)+"_call"+
+                 std::to_string(call)+".f64"),
+                std::ios::binary);
+
+            for(double v:values)
+                stream.write(
+                    reinterpret_cast<const char*>(&v),
+                    sizeof(v));
+
+            if(!stream)
+                throw std::runtime_error("JND LUT export failed");
+        };
+
+        dumpLut(lut.log_luminance,"grid");
+        dumpLut(lut.cone,"cone");
+        dumpLut(lut.rod,"rod");
+    }
+
+    return GpuFloatBuffer{
+        std::move(bOutput.first),
+        std::move(bOutput.second),
+        unsigned(n*4),unsigned(n)};
+}
+
+} // namespace
+
+GpuFloatBuffer rgb_to_jnd_response_civdm_gpu_device(
+    const IQM::VulkanInstance& instance,
+    const std::string& shader,
+    vk::Buffer lmsrClamped,
+    vk::Buffer adaptation,
+    unsigned width,
+    unsigned height,
+    double area,
+    double age)
+{
+    if(!lmsrClamped || !adaptation || !width || !height)
+        throw std::invalid_argument("CIVDM JND: invalid input");
+
+    return jnd_resident_impl(
+        instance,shader,lmsrClamped,adaptation,
+        width,height,area,age,0.2501039518897);
+}
+
 GpuFloatBuffer rgb_to_jnd_response_single_gpu_device(const IQM::VulkanInstance& instance,
     const std::string& shader, vk::Buffer lmsrClamped, vk::Buffer adaptation,
-    unsigned width, unsigned height, double area, double age){
+    unsigned width, unsigned height, double area, double age,
+    double sensitivityCorrection){
   using IQM::GPU::VulkanRuntime;
   if(!lmsrClamped||!adaptation||!width||!height) throw std::invalid_argument("jnd gpu: bad input");
   const char* diagEnv=getenv("IQM_HDRVDP3_DIAG_RUN");
   const int diagRun=(diagEnv?std::atoi(diagEnv):0);
+  const char* residentEnv=std::getenv("IQM_HDRVDP3_RESIDENT_JND");
+
+  if(!diagRun && residentEnv && std::string(residentEnv)=="1"){
+      return jnd_resident_impl(
+          instance,shader,lmsrClamped,adaptation,
+          width,height,area,age,
+          sensitivityCorrection);
+  }
+
   if(diagRun)
     return rgb_to_jnd_response_single_gpu_device_diag(instance,shader,lmsrClamped,adaptation,width,height,area,age,diagRun);
 

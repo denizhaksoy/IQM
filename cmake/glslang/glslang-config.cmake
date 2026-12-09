@@ -5,16 +5,16 @@ cmake_policy(PUSH)
 cmake_policy(VERSION 3.29)
 
 # Set SPIRV-Tools config location
-set(SPIRV-Tools_DIR "C:/VulkanSDK/1.4.363.0/Lib/cmake/SPIRV-Tools/cmake")
-set(SPIRV-Tools-opt_DIR "C:/VulkanSDK/1.4.363.0/Lib/cmake/SPIRV-Tools-opt/cmake")
+set(SPIRV-Tools_DIR "$ENV{VULKAN_SDK}/Lib/cmake/SPIRV-Tools/cmake")
+set(SPIRV-Tools-opt_DIR "$ENV{VULKAN_SDK}/Lib/cmake/SPIRV-Tools-opt/cmake")
 
 # Find SPIRV-Tools
 find_package(SPIRV-Tools REQUIRED)
 find_package(SPIRV-Tools-opt REQUIRED)
 
 # Create the glslang targets with correct paths
-set(VULKAN_SDK_LIB_DIR "C:/VulkanSDK/1.4.363.0/Lib")
-set(VULKAN_SDK_INCLUDE_DIR "C:/VulkanSDK/1.4.363.0/Include")
+set(VULKAN_SDK_LIB_DIR "$ENV{VULKAN_SDK}/Lib")
+set(VULKAN_SDK_INCLUDE_DIR "$ENV{VULKAN_SDK}/Include")
 
 # Helper to set both Release and RelWithDebInfo configurations
 function(set_target_location target libname)

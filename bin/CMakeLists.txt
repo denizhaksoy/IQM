@@ -68,10 +68,10 @@ target_link_libraries(IQM
 )
 if(MSVC)
     target_link_libraries(IQM
-        "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib"
+        "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV.lib"
     )
 endif()
 
@@ -155,10 +155,10 @@ if (HDRVDP3)
     if(MSVC)
         target_compile_options(IQM-quality-api-test PRIVATE /fp:strict /EHsc)
         target_link_libraries(IQM-quality-api-test PRIVATE
-            "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-            "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-            "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-            "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib")
+            "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+            "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+            "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+            "$ENV{VULKAN_SDK}/Lib/SPIRV.lib")
     else()
         target_compile_options(IQM-quality-api-test PRIVATE -ffp-contract=off)
     endif()
@@ -175,10 +175,10 @@ if(MSVC)
     target_compile_options(IQM-vkfft-test PRIVATE /W4)
     target_link_libraries(IQM-vkfft-test 
         IQM::LibBase VkFFT Vulkan::Vulkan
-        "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib"
+        "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV.lib"
     )
 else()
     target_compile_options(IQM-vkfft-test PRIVATE -Wall -Wextra)
@@ -196,10 +196,10 @@ if(MSVC)
     target_compile_options(IQM-mtf-gpu-test PRIVATE /W4)
     target_link_libraries(IQM-mtf-gpu-test 
         IQM::LibBase IQM::HDRVDP3 VkFFT Vulkan::Vulkan
-        "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib"
+        "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV.lib"
     )
 else()
     target_compile_options(IQM-mtf-gpu-test PRIVATE -Wall -Wextra)
@@ -218,10 +218,10 @@ if(MSVC)
     target_compile_options(IQM-la-fft-test PRIVATE /W4)
     target_link_libraries(IQM-la-fft-test 
         IQM::LibBase IQM::HDRVDP3 VkFFT Vulkan::Vulkan
-        "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib"
+        "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV.lib"
     )
 else()
     target_compile_options(IQM-la-fft-test PRIVATE -Wall -Wextra)
@@ -260,10 +260,10 @@ if(MSVC)
         IQM::HDRVDP3
         VkFFT
         Vulkan::Vulkan
-        "C:/VulkanSDK/1.4.363.0/Lib/glslang.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools-opt.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV-Tools.lib"
-        "C:/VulkanSDK/1.4.363.0/Lib/SPIRV.lib"
+        "$ENV{VULKAN_SDK}/Lib/glslang.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools-opt.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV-Tools.lib"
+        "$ENV{VULKAN_SDK}/Lib/SPIRV.lib"
     )
 else()
     target_compile_options(IQM-la-fft-integration-test PRIVATE -Wall -Wextra)

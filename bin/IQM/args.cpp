@@ -147,6 +147,33 @@ IQM::Bin::Args::Args(const unsigned argc, const char *argv[]) {
         if(!hdrvdp3Quality||hdrvdp3Quality->runtimeDirectory.empty())throw std::runtime_error("HDRVDP3 luminance input requires --hdrvdp3-runtime");
         if(outputPath)throw std::runtime_error("HDRVDP3 quality uses --hdrvdp3-export, not --output");
         const auto& quality=*hdrvdp3Quality;
+        if(quality.profile=="live-full-gpu") {
+            if(quality.encoding!="pq-bt2020-rgb16")
+                throw std::runtime_error("live-full-gpu requires explicit --hdrvdp3-encoding pq-bt2020-rgb16");
+
+            if(!quality.exportDirectory||quality.exportDirectory->empty()||!hdrOptions.contains("--hdrvdp3-ppd"))
+                throw std::runtime_error("live-full-gpu requires --hdrvdp3-export and explicit --hdrvdp3-ppd");
+
+            if(quality.pixelsPerDegree!=62.729130063099447)
+                throw std::runtime_error("live-full-gpu requires validated PPD 62.729130063099447");
+
+            if(quality.observerAge!=24||quality.spectralDirectory||quality.device||(quality.rgbDisplay&&*quality.rgbDisplay!="oled"))
+                throw std::runtime_error("live-full-gpu fixes age24/OLED and model data from its runtime; no spectral/device override");
+
+            if(quality.fftwLibrary)
+                throw std::runtime_error("live-full-gpu forbids --hdrvdp3-fftw");
+
+            if(quality.cpuSp0)
+                throw std::runtime_error("live-full-gpu forbids --hdrvdp3-cpu-sp0");
+
+            if(colorize)
+                throw std::runtime_error("live-full-gpu produces numerical outputs, not a colorized image");
+
+            if(!options.empty())
+                throw std::runtime_error("Unsupported option for live-full-gpu");
+
+            return;
+        }
         if(quality.profile=="live-hybrid") {
             if(quality.encoding!="pq-bt2020-rgb16")throw std::runtime_error("live-hybrid requires explicit --hdrvdp3-encoding pq-bt2020-rgb16");
             if(!quality.exportDirectory||!hdrOptions.contains("--hdrvdp3-ppd"))throw std::runtime_error("live-hybrid requires --hdrvdp3-export and explicit --hdrvdp3-ppd");

@@ -1029,7 +1029,7 @@ void recordFinish(const vk::raii::CommandBuffer& commandBuffer, FFTFilterMode mo
 
         const vk::raii::CommandBuffer& commandBuffer,
 
-        float ppd, FFTFilterMode mode
+        double ppd, FFTFilterMode mode
 
     ) {
 
@@ -1984,15 +1984,53 @@ void LocalAdaptFFT::compute(const LocalAdaptFFTInput& input) {
     const bool parity=!input.referenceShaderPath.empty();
     const bool rectangular=parity&&input.ppd==30.0f&&!input.referenceMathDirectory.empty()&&
         ((input.width==128&&input.height==64)||(input.width==64&&input.height==128));
-    const bool smallBounded=input.width<=128&&input.height<=128&&input.width>=1&&input.height>=1;
-    const bool supported_size=input.width==32||input.width==64||
-        (parity&&input.width==128&&input.ppd==30.0f)||
-        (input.mode==FFTFilterMode::OpticalMTF && smallBounded)||
-        (input.mode==FFTFilterMode::LocalAdaptation && smallBounded);
-    if(!rectangular&&(input.width!=input.height || !supported_size) && !(smallBounded && (input.mode==FFTFilterMode::OpticalMTF || input.mode==FFTFilterMode::LocalAdaptation)))
-        throw std::invalid_argument("Unvalidated FFT filter input dimensions");
-    if(input.width==32&&!parity)
-        throw std::invalid_argument("32x32 FFT filter currently requires the reference backend");
+    const bool smallBounded =
+        input.width >= 1 && input.height >= 1 &&
+        input.width <= 128 && input.height <= 128;
+
+    if (parity) {
+        const bool supported_size =
+            input.width == 32 || input.width == 64 ||
+            (input.width == 128 && input.ppd == 30.0f) ||
+            (input.mode == FFTFilterMode::OpticalMTF && smallBounded) ||
+            (input.mode == FFTFilterMode::LocalAdaptation && smallBounded);
+
+        if (!rectangular &&
+            (input.width != input.height || !supported_size) &&
+            !(smallBounded &&
+              (input.mode == FFTFilterMode::OpticalMTF ||
+               input.mode == FFTFilterMode::LocalAdaptation)))
+            throw std::invalid_argument(
+                "Unvalidated reference FFT filter dimensions");
+    } else {
+        if (!input.width || !input.height)
+            throw std::invalid_argument(
+                "Dynamic FFT requires nonzero dimensions");
+
+        if (input.width == 32)
+            throw std::invalid_argument(
+                "32-wide FFT retains the existing reference requirement");
+
+        const auto limits = impl->physicalDevice.getProperties().limits;
+
+        const uint64_t paddedWidth = uint64_t(input.width) * 2u;
+        const uint64_t paddedHeight = uint64_t(input.height) * 2u;
+
+        if (input.width > limits.maxImageDimension2D ||
+            input.height > limits.maxImageDimension2D ||
+            paddedWidth > 0xffffffffull ||
+            paddedHeight > 0xffffffffull)
+            throw std::invalid_argument(
+                "Dynamic FFT dimensions exceed device limits");
+
+        const uint64_t maxBytes =
+            limits.maxStorageBufferRange;
+
+        if (paddedWidth > maxBytes / 8u / paddedHeight)
+            throw std::invalid_argument(
+                "Dynamic FFT exceeds storage buffer range");
+    }
+
     if(impl->fftWidth && (impl->fftWidth!=2*input.width||impl->fftHeight!=2*input.height))
         throw std::invalid_argument("FFT filter dimensions cannot change after initialization");
     if(parity && (!input.columnFirst || input.useTwiddleLUT))

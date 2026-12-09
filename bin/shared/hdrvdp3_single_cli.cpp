@@ -1,5 +1,7 @@
 #include <IQM/hdrvdp3/resize.h>
 #include <IQM/hdrvdp3/csf_single_gpu.h>
+#include <IQM/hdrvdp3/reconstruction_filters.h>
+#include <IQM/hdrvdp3/gaussian_fft_gpu.h>
 #include <IQM/hdrvdp3/csf.h>
 #include <type_traits>
 #include <cstring>
@@ -61,6 +63,7 @@ static void single_quality_help(){std::cout<<"IQM HDR-VDP-3 Single quality (expl
  "Usage: <executable> --input test.png --ref reference.png\n"
  "  --encoding pq-bt2020-rgb16 --ppd NUMBER --model-data DIR\n"
  "  --fftw PATH_TO_FLOAT_FFTW_DLL --output FRESH_DIRECTORY\n"
+ "  [--task side-by-side|flicker|civdm]\n"
  "Profile: quality/sp0, age24, OLED, ambient200lux, reflectivity0.005,\n"
  "peak2000cd/m2 before ambient. RGB16 PNG codes must already be PQ BT2020.\n"
  "Distorted input is bicubic-resized in PQ to the reference size and clamped.\n"
@@ -91,6 +94,9 @@ int IQM::Bin::run_hdrvdp3_single_cli(int argc,const char* argv[]){try{
 #endif
  std::unordered_map<std::string,std::string> options;
  auto acceptedKeys=keys;
+ acceptedKeys.push_back("--task");
+ acceptedKeys.push_back("--width");
+ acceptedKeys.push_back("--height");
 #ifdef IQM_HDRVDP3_MUTUAL
   acceptedKeys.push_back("--comparison-shader");
  acceptedKeys.push_back("--comparison-resize-shader");
@@ -105,9 +111,16 @@ acceptedKeys.push_back("--padding-shader");
 #endif
   bool fullGpu=false;
   bool cpuSp0=false;
+  bool disableValidation=false;
   for(int i=1;i<argc;i++){
     std::string key=argv[i];
     if(key=="--full-gpu"){ if(fullGpu)throw std::invalid_argument("Duplicate argument: --full-gpu"); fullGpu=true; continue; }
+    if(key=="--disable-validation"){
+        if(disableValidation)
+            throw std::invalid_argument("Duplicate argument: --disable-validation");
+        disableValidation=true;
+        continue;
+    }
     if(key=="--cpu-sp0"){ if(cpuSp0)throw std::invalid_argument("Duplicate argument: --cpu-sp0"); cpuSp0=true; continue; }
     if(std::find(acceptedKeys.begin(),acceptedKeys.end(),key)==acceptedKeys.end()||i+1>=argc||!argv[i+1][0]||std::string(argv[i+1]).starts_with("--")||!options.emplace(key,argv[i+1]).second)throw std::invalid_argument("Unknown, missing or duplicate argument: "+key);
     ++i;
@@ -115,7 +128,30 @@ acceptedKeys.push_back("--padding-shader");
  for(const auto& key:keys)
     if(key!="--fftw" && !options.contains(key))
         throw std::invalid_argument("Required argument: "+key);
- if(options.at("--encoding")!="pq-bt2020-rgb16")throw std::invalid_argument("Only explicit pq-bt2020-rgb16 encoding is supported");
+ const bool nativeInput=options.at("--encoding")=="rgb-native-f64";
+ if(!nativeInput && options.at("--encoding")!="pq-bt2020-rgb16")throw std::invalid_argument("Unsupported encoding");
+  const std::string task=options.contains("--task")?options.at("--task"):std::string("side-by-side");
+  if(task!="side-by-side" && task!="quality" && task!="flicker" && task!="civdm") throw std::invalid_argument("Unsupported --task");
+  const bool taskCivdm = task=="civdm";
+  struct TaskParams{double sens; double maskSelf; double maskXN; double maskQ; double psychSlope; double siSigma; const char* name;};
+  TaskParams taskParams = (task=="flicker")
+    ? TaskParams{0.359225308021 + 0.14178269059, 1.48041073222, 0.00886149078207, 0.11339123107, 0.591472024776, -0.511779476487, "flicker"}
+    : (task=="civdm")
+    ? TaskParams{0.2501039518897, 1.05317173444, -0.43899877503, 0.108934275615, 0.34, -0.502280453708, "civdm"}
+    : TaskParams{0.203943775672, 1.41846291721, 0.136877512403, 0.108934275615, 0.34, -0.502280453708, task=="quality" ? "quality" : "side-by-side"};
+ const double taskSensitivityCorrection = taskParams.sens;
+ const float taskMaskQ = float(std::pow(10.0, taskParams.maskQ));
+ const float taskMaskSelf = float(std::pow(10.0, taskParams.maskSelf));
+ const float taskMaskXN = float(std::pow(10.0, taskParams.maskXN));
+ const double taskPsychSlope = std::pow(10.0, taskParams.psychSlope);
+ const double taskSiSigma = taskParams.siSigma;
+ unsigned nativeW=0,nativeH=0;
+ if(nativeInput){
+    if(!fullGpu || cpuSp0 || !options.contains("--width") || !options.contains("--height"))
+        throw std::invalid_argument("Native input requires --full-gpu --width --height");
+    auto dimension=[&](const char* key){size_t pos=0; auto v=std::stoul(options.at(key),&pos); if(pos!=options.at(key).size() || v<16 || v>8192) throw std::invalid_argument("Invalid native dimension"); return unsigned(v);};
+    nativeW=dimension("--width"); nativeH=dimension("--height");
+ }
  size_t parsed=0;double ppd=std::stod(options.at("--ppd"),&parsed);if(parsed!=options.at("--ppd").size()||!std::isfinite(ppd)||ppd<26||ppd>256)throw std::invalid_argument("PPD must be finite in [26,256]");
  fs::path data=options.at("--model-data"),out=options.at("--output");if(fs::exists(out)||!fs::create_directories(out))throw std::invalid_argument("Fresh output directory required");
  auto envEnabled=[](const char* name){
@@ -197,7 +233,7 @@ if(!fftwReport)
  unsigned comparisonResizeCalls=0,comparisonResizeDispatches=0;
 #ifdef IQM_HDRVDP3_HYBRID
 #ifdef IQM_HDRVDP3_COMPARISON
- auto gpu=std::make_unique<IQM::Bin::VulkanInstance>(true,"",true);
+ auto gpu=std::make_unique<IQM::Bin::VulkanInstance>(!disableValidation,"",true);
     SingleComparisonBackend gpuComparison;
   const bool hasCmpShader = options.contains("--comparison-shader");
   std::cerr<<"[DBG] single_cli has_comparison_shader="<<(hasCmpShader?"1":"0")<<"\n";
@@ -217,7 +253,7 @@ if(!fftwReport)
  if(options.contains("--padding-shader"))padding=&gpuPadding;
 #endif
 #else
- auto gpu=std::make_unique<IQM::Bin::VulkanInstance>(true);
+ auto gpu=std::make_unique<IQM::Bin::VulkanInstance>(!disableValidation);
 #endif
 // Opt-in isolated diagnostic; no production score is emitted.
  if(const char* probe=std::getenv("IQM_HDRVDP3_RESIDUAL_PROBE");probe && std::string(probe)=="1"){
@@ -766,9 +802,53 @@ if(!fftwReport)
 #endif
 #endif
 #endif
- auto xyz=load_xyz_display_samples(data/"ciexyz31.csv",data/"emission_spectra_oled.csv");
- auto spectral=load_rgb_spectral_samples(data/"log_cone_smith_pokorny_1975.csv",data/"cie_scotopic_lum.txt",data/"emission_spectra_oled.csv");
+ const auto emissionFile = nativeInput
+     ? "emission_spectra_led-lcd-srgb.csv"
+     : "emission_spectra_oled.csv";
+
+ auto xyz=load_xyz_display_samples(
+     data/"ciexyz31.csv",
+     data/emissionFile);
+
+ auto spectral=load_rgb_spectral_samples(
+     data/"log_cone_smith_pokorny_1975.csv",
+     data/"cie_scotopic_lum.txt",
+     data/emissionFile);
+
+ std::ofstream(out/"spectral_model.txt")
+     <<"encoding="<<options.at("--encoding")<<'\n'
+     <<"emission_file="<<emissionFile<<'\n'
+     <<"observer_age=24\n";
+
+ std::cout<<"SPECTRAL_MODEL="<<emissionFile<<std::endl;
   unsigned w=0,h=0;auto start=std::chrono::steady_clock::now();std::ofstream log(out/"progress.log");
+  auto writeMemoryReport=[&](const char* stage){
+      std::ofstream mr(out/"memory_budget.txt", std::ios::app);
+      mr<<std::setprecision(3)<<std::fixed;
+      mr<<"stage="<<stage<<"\n";
+      try {
+          auto mp2 = (*gpu->physicalDevice()).getMemoryProperties2<vk::PhysicalDeviceMemoryProperties2, vk::PhysicalDeviceMemoryBudgetPropertiesEXT>();
+          auto& mp = mp2.get<vk::PhysicalDeviceMemoryProperties2>().memoryProperties;
+          auto& bud = mp2.get<vk::PhysicalDeviceMemoryBudgetPropertiesEXT>();
+          for(uint32_t i=0;i<mp.memoryHeapCount;++i){
+              mr<<"heap["<<i<<"]_size_mib="<<(mp.memoryHeaps[i].size/1024.0/1024.0)
+                <<" flags="<<static_cast<uint32_t>(mp.memoryHeaps[i].flags)
+                <<" budget_mib="<<(bud.heapBudget[i]/1024.0/1024.0)
+                <<" usage_mib="<<(bud.heapUsage[i]/1024.0/1024.0)<<"\n";
+          }
+      } catch(...) {
+          auto mp=(*gpu->physicalDevice()).getMemoryProperties();
+          for(uint32_t i=0;i<mp.memoryHeapCount;++i){
+              mr<<"heap["<<i<<"]_size_mib="<<(mp.memoryHeaps[i].size/1024.0/1024.0)
+                <<" flags="<<static_cast<uint32_t>(mp.memoryHeaps[i].flags)
+                <<" budget_mib=unknown usage_mib=unknown\n";
+          }
+      }
+// MAP107IR1: obsolete resource diagnostic omitted.
+      mr<<"----\n";
+  };
+  IQM::Bin::VulkanResource::resetMemCounter();
+  writeMemoryReport("init");
   if(fullGpu){
 #ifndef IQM_HDRVDP3_HYBRID
     throw std::invalid_argument("--full-gpu requires a Vulkan-enabled HDRVDP3 build");
@@ -784,6 +864,9 @@ if(!fftwReport)
   }
   unsigned gpuPqDispatches=0,gpuOpticalDispatches=0,gpuAdaptDispatches=0,gpuJndDispatches=0,gpuSp0Dispatches=0,gpuSp0HostReadbacks=0;
   int diagRun=0; const char* diagEnv=getenv("IQM_HDRVDP3_DIAG_RUN"); if(diagEnv) diagRun=std::atoi(diagEnv);
+  const char* opticalDiagEnv = std::getenv("IQM_HDRVDP3_OPTICAL_DIAG");
+  const bool opticalDiag = opticalDiagEnv && std::string(opticalDiagEnv) == "1";
+  const bool exportIntermediates = envEnabled("IQM_HDRVDP3_EXPORT_INTERMEDIATES");
   auto dump=[&](const char* side,const char* stage,std::span<const float> v){
     std::ofstream d(out/(std::string("diag_")+side+"_"+stage+".f32"),std::ios::binary);
     d.write(reinterpret_cast<const char*>(v.data()),static_cast<std::streamsize>(v.size_bytes()));
@@ -845,7 +928,42 @@ if(!fftwReport)
       residualFrequencyResident;
 
   std::vector<GpuFloatBuffer> residentMutualBuffers;
-  std::vector<GpuFloatBuffer> residentRawDifferences;
+     std::vector<GpuFloatBuffer> residentRawDifferences;
+    std::vector<GpuFloatBuffer> refLaplacianResident;
+    std::vector<GpuFloatBuffer> testLaplacianResident;
+
+    const char* civdmEnv =
+        std::getenv("IQM_HDRVDP3_RESIDENT_CIVDM");
+
+    const bool residentCivdm =
+        civdmEnv && std::string(civdmEnv)=="1";
+
+    unsigned civdmLaplacianDispatches=0;
+
+    if(residentCivdm &&
+       (!fullGpu || !residentMutual || !residentCsf))
+        throw std::runtime_error(
+            "Resident CIVDM requires full GPU, mutual and CSF");
+
+    std::vector<GpuFloatBuffer> refCivdmSensitivity;
+    std::vector<GpuFloatBuffer> testCivdmSensitivity;
+
+    std::vector<GpuFloatBuffer> residentVisibilityBands;
+   std::optional<GpuFloatBuffer> residentSensitivityMap;
+    std::optional<GpuFloatBuffer> residentIntegratedSensitivityMap;
+    std::optional<GpuFloatBuffer> residentProbabilityMap;
+    std::optional<GpuFloatBuffer> residentRobustProbabilityMap;
+    std::optional<GpuFloatBuffer> residentRobustSensitivityMap;
+
+   const char* visibilityEnv =
+       std::getenv("IQM_HDRVDP3_RESIDENT_VISIBILITY");
+
+   const bool residentVisibility =
+       visibilityEnv && std::string(visibilityEnv)=="1";
+
+   if(residentVisibility && !residentMasking)
+       throw std::runtime_error(
+           "Resident visibility requires resident masking");
 
   std::optional<GpuFloatBuffer>
       refNativeResident,
@@ -897,15 +1015,30 @@ if(!fftwReport)
 
   auto prepare=[&](const std::string& file,const char* side){
     log<<side<<" start\n"<<std::flush;std::cout<<side<<' '<<(fullGpu?"full-gpu-optical":"cpu-prep")<<' '<<backendName<<" Single\n"<<std::flush;
+    std::vector<double> nativeValues;
+    unsigned sw=0,sh=0;
+    std::vector<float> encoded;
+    if(nativeInput){
+        sw=nativeW; sh=nativeH;
+        const size_t count=size_t(sw)*sh*3;
+        if(std::endian::native!=std::endian::little || sizeof(double)!=8 || fs::file_size(file)!=count*sizeof(double))
+            throw std::invalid_argument("Native Float64 input size/endianness mismatch");
+        nativeValues.resize(count);
+        std::ifstream input(file,std::ios::binary);
+        if(!input.read(reinterpret_cast<char*>(nativeValues.data()),std::streamsize(count*sizeof(double))))
+            throw std::runtime_error("Native Float64 input read failed");
+        for(double v:nativeValues) if(!std::isfinite(v) || v<0 || v>3.402823466e38) throw std::invalid_argument("Invalid native sample");
+        if(!w){w=sw;h=sh;}
+    } else {
     if(!stbi_is_16_bit(file.c_str()))throw std::invalid_argument("Explicit RGB16 PNG required");int iw,ih,channels;
     std::unique_ptr<stbi_us,decltype(&stbi_image_free)> raw(stbi_load_16(file.c_str(),&iw,&ih,&channels,3),stbi_image_free);
     if(!raw||iw<16||ih<16||channels!=3)throw std::invalid_argument("RGB16 image decode/shape failed");
-    unsigned sw=unsigned(iw),sh=unsigned(ih);size_t sn=size_t(sw)*sh;if(!w){w=sw;h=sh;}size_t n=size_t(w)*h;
+    sw=unsigned(iw);sh=unsigned(ih);size_t sn=size_t(sw)*sh;if(!w){w=sw;h=sh;}
         const bool gpuNormalize=residentQualityNoFftw;
     const bool gpuInputResize=
         residentQualityNoFftw && (sw!=w || sh!=h);
 
-    std::vector<float> encoded(3*sn);
+    encoded.resize(3*sn);
 
     for(size_t c=0;c<3;++c)
         for(size_t i=0;i<sn;++i)
@@ -914,6 +1047,10 @@ if(!fftwReport)
                 : normalize_pq_u16_single(raw.get()[3*i+c]);
 
     raw.reset();
+    }
+    const size_t sn=size_t(sw)*sh,n=size_t(w)*h;
+    const bool gpuNormalize=residentQualityNoFftw;
+    const bool gpuInputResize=residentQualityNoFftw && (sw!=w || sh!=h);
 
     log<<side
        <<" pq_normalization_backend="
@@ -924,6 +1061,35 @@ if(!fftwReport)
 #ifdef IQM_HDRVDP3_HYBRID
 
       // PQ encoded -> GPU PQ display (device-resident display-linear RGB)
+      auto gpuNative=[&]() -> GpuFloatBuffer {
+      if(nativeInput){
+        const auto& d=*gpu->device(); const auto& p=*gpu->physicalDevice();
+        const size_t count=nativeValues.size();
+        auto allocate=[&](size_t bytes,bool host){
+            if(bytes>p.getProperties().limits.maxStorageBufferRange || bytes>0xffffffffull) throw std::runtime_error("Native buffer limit");
+            auto flags=host?vk::MemoryPropertyFlags(vk::MemoryPropertyFlagBits::eHostVisible|vk::MemoryPropertyFlagBits::eHostCoherent):vk::MemoryPropertyFlags(vk::MemoryPropertyFlagBits::eDeviceLocal);
+            auto b=IQM::Bin::VulkanResource::createBuffer(d,p,unsigned(bytes),vk::BufferUsageFlagBits::eStorageBuffer|vk::BufferUsageFlagBits::eTransferSrc|vk::BufferUsageFlagBits::eTransferDst,flags);
+            b.first.bindMemory(b.second,0);
+            return GpuFloatBuffer{std::move(b.first),std::move(b.second),unsigned(bytes),unsigned(count)};
+        };
+        auto source=allocate(count*8,true), destination=allocate(count*4,false);
+        void* ptr=source.memory.mapMemory(0,source.bytes);
+        std::memcpy(ptr,nativeValues.data(),source.bytes); source.memory.unmapMemory();
+        const unsigned groups=(unsigned(count)+63u)/64u;
+        const unsigned gx=std::min(groups,p.getProperties().limits.maxComputeWorkGroupCount[0]);
+        const unsigned gy=(groups+gx-1)/gx;
+        CSFDispatchSingle job(d,p,fs::path(options.at("--projection-shader")).parent_path(),CSFKernelSingle::NativeF64Input,{{*source.buffer,0,source.bytes},{*destination.buffer,0,destination.bytes}},{unsigned(count)},gx,gy,gpu->float64Enabled);
+        gpu->cmdBuf()->reset(); gpu->cmdBuf()->begin(vk::CommandBufferBeginInfo{.flags=vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+        vk::MemoryBarrier before{.srcAccessMask=vk::AccessFlagBits::eHostWrite,.dstAccessMask=vk::AccessFlagBits::eShaderRead};
+        gpu->cmdBuf()->pipelineBarrier(vk::PipelineStageFlagBits::eHost,vk::PipelineStageFlagBits::eComputeShader,{},{before},{},{});
+        job.record(*gpu->cmdBuf());
+        vk::MemoryBarrier after{.srcAccessMask=vk::AccessFlagBits::eShaderWrite,.dstAccessMask=vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eTransferRead};
+        gpu->cmdBuf()->pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,vk::PipelineStageFlagBits::eComputeShader|vk::PipelineStageFlagBits::eTransfer,{},{after},{},{});
+        gpu->cmdBuf()->end(); vk::CommandBuffer cmd=*gpu->cmdBuf(); vk::raii::Fence fence(d,vk::FenceCreateInfo{});
+        gpu->queue()->submit(vk::SubmitInfo{.commandBufferCount=1,.pCommandBuffers=&cmd},fence);gpu->waitForFence(fence);gpu->cmdBuf()->reset();
+        log<<side<<" native_f64_upload_gpu_narrowing=1\n"<<std::flush;
+        return destination;
+      }
       auto gpuLinear=[&]() -> GpuFloatBuffer {
 
     if(!gpuInputResize) {
@@ -1306,36 +1472,40 @@ if(!fftwReport)
 }();
 
 ++gpuPqDispatches;
-      if(diagRun) dump(side,"pq",readback(gpuLinear));
+      if(diagRun || opticalDiag || exportIntermediates) dump(side,"pq",readback(gpuLinear));
       encoded.clear();encoded.shrink_to_fit();
       // Display-linear RGB -> GPU NativeColor projection (device-resident native RGB)
       const auto color=linear_color_transform(xyz,LinearColorEncoding::BT2020);
       std::vector<float> nativeCoeffs;for(unsigned c=0;c<3;++c)for(unsigned p=0;p<3;++p)nativeCoeffs.push_back(float(color[c][p]));
-      auto gpuNative=project_rgb_single_gpu_device(*gpu,options.at("--projection-shader"),*gpuLinear.buffer,n,nativeCoeffs,SingleProjectionKind::NativeColor);++matrixDispatches;
-      if(diagRun) dump(side,"native",readback(gpuNative));
+      auto projected=project_rgb_single_gpu_device(*gpu,options.at("--projection-shader"),*gpuLinear.buffer,n,nativeCoeffs,SingleProjectionKind::NativeColor);++matrixDispatches;
+      return projected;
+      }();
+      if(diagRun || opticalDiag || exportIntermediates) dump(side,"native",readback(gpuNative));
       // Native RGB -> GPU Optical MTF (device-resident optical RGB)
       const bool residentOptical = w == 3840 && h == 2160 && ppd == 62.729130063099447;
-      if (w == 3840 && h == 2160 && !residentOptical)
-          throw std::invalid_argument("Resident 4K optical requires PPD 62.729130063099447");
+      // Other supported geometries use the device-resident VkFFT backend.
       const auto opticalRuntime = fs::absolute(fs::path(options.at("--projection-shader"))).parent_path();
-      log << side << " optical_backend=" << (residentOptical ? "resident-4k" : "legacy") << '\n' << std::flush;
+      log << side << " optical_backend=" << (residentOptical ? "resident-4k" : "dynamic-vkfft-gpu") << '\n' << std::flush;
       auto gpuOptical = residentOptical
           ? filter_optical_rgb_resident_gpu(*gpu, *gpuNative.buffer, w, h, ppd, opticalRuntime)
-          : filter_optical_rgb_single_gpu(*gpu, *gpuNative.buffer, w, h, float(ppd));
+          : filter_optical_rgb_single_gpu(*gpu, *gpuNative.buffer, w, h, ppd);
       ++gpuOpticalDispatches; // wrapper calls, not individual Vulkan dispatches
       log << side << " optical_complete\n" << std::flush;
-      if(diagRun) dump(side,"optical",readback(gpuOptical));
+      if(diagRun || opticalDiag || exportIntermediates) dump(side,"optical",readback(gpuOptical));
       // Optical RGB -> GPU LMSR projection (device-resident)
       const auto lmsrModel=calibrate_rgb_spectral_age(spectral,24.); std::vector<float> lmsrCoeffs; for(unsigned c=0;c<4;++c)for(unsigned p=0;p<3;++p)lmsrCoeffs.push_back(float(lmsrModel.matrix[p][c]));
       auto gpuLmsr=project_rgb_single_gpu_device(*gpu,options.at("--projection-shader"),*gpuOptical.buffer,n,lmsrCoeffs,SingleProjectionKind::LMSR);++matrixDispatches;
+      if(opticalDiag || exportIntermediates){
+          dump(side,"lmsr_coeffs",lmsrCoeffs);
+      }
             // Device-resident L+M, local adaptation, JND; legacy readback for SP0/quality.
 
       auto gpuAdaptIn=adaptation_input_single_gpu_device(*gpu,options.at("--adaptation-input-shader"),*gpuLmsr.buffer,unsigned(n)); ++adaptationInputDispatches;
-      if(diagRun) dump(side,"lm",readback(gpuAdaptIn));
-      log << side << " adaptation_backend=" << (residentOptical ? "resident-4k" : "legacy") << '\n' << std::flush;
+      if(diagRun || opticalDiag || exportIntermediates) dump(side,"lm",readback(gpuAdaptIn));
+      log << side << " adaptation_backend=" << (residentOptical ? "resident-4k" : "dynamic-vkfft-gpu") << '\n' << std::flush;
       auto gpuAdapt = residentOptical
           ? local_adaptation_resident_gpu(*gpu,*gpuAdaptIn.buffer,w,h,ppd,opticalRuntime)
-          : local_adaptation_single_gpu(*gpu,*gpuAdaptIn.buffer,w,h,float(ppd));
+          : local_adaptation_single_gpu(*gpu,*gpuAdaptIn.buffer,w,h,ppd);
       ++gpuAdaptDispatches; // wrapper calls
       log << side << " adaptation_complete\n" << std::flush;
       QualitySideSingle result;
@@ -1366,14 +1536,18 @@ if(!fftwReport)
                   "LMSR matrix provider shape mismatch");
       }
       if(diagRun){ dump(side,"lmsr",lmsrHost); dump(side,"adapt",result.adaptation); std::ofstream ds(out/(std::string("diag_")+side+"_jnd_params_run"+std::to_string(diagRun)+".txt")); ds<<std::setprecision(17)<<"w="<<w<<" h="<<h<<" nn="<<nn<<" ppd="<<ppd<<" area="<<(double(nn)/(ppd*ppd))<<" age=24\n"; }
-      auto gpuJndBuf=rgb_to_jnd_response_single_gpu_device(*gpu,options.at("--jnd-shader"),*gpuLmsr.buffer,*gpuAdapt.buffer,w,h,double(nn)/(ppd*ppd),24.); ++gpuJndDispatches;
+      if((opticalDiag || exportIntermediates) && !diagRun){
+          dump(side,"lmsr",readback(gpuLmsr));
+          dump(side,"adapt",readback(gpuAdapt));
+      }
+      auto gpuJndBuf=rgb_to_jnd_response_single_gpu_device(*gpu,options.at("--jnd-shader"),*gpuLmsr.buffer,*gpuAdapt.buffer,w,h,double(nn)/(ppd*ppd),24.,taskSensitivityCorrection); ++gpuJndDispatches;
       const bool gpuSp0Enabled = !cpuSp0;
       if(gpuSp0Enabled){
         auto gpuSp0=build_sp0_pyramid_single_gpu(*gpu,options.at("--sp0-corrdn-shader"),options.at("--sp0-base-mean-shader"),*gpuJndBuf.buffer,w,h,ppd,!residentMutual);
         gpuSp0Dispatches += gpuSp0.dispatches;
         gpuSp0HostReadbacks += gpuSp0.hostReadbacks;
         if(residentMutual){
-          if(diagRun) dump(side,"jnd",readback(gpuJndBuf));
+          if(diagRun || opticalDiag || exportIntermediates) dump(side,"jnd",readback(gpuJndBuf));
           auto& slot=std::string(side)=="reference"?refPyramid:testPyramid;
           slot.emplace(std::move(gpuSp0));
         }else{
@@ -1386,7 +1560,238 @@ if(!fftwReport)
         result.pyramid=build_sp0_pyramid_single(jndHost,w,h,ppd);
         if(diagRun){ dump(side,"sp0_base",std::span<const float>(&result.pyramid.base_mean,1)); for(size_t bi=0;bi<result.pyramid.bands.size();++bi){ dump(side,(std::string("sp0_b")+std::to_string(bi)).c_str(), result.pyramid.bands[bi].values); } }
       }
-      if(residentCsf){
+       if(residentCivdm){
+
+           const auto& d=*gpu->device();
+           const auto& p=*gpu->physicalDevice();
+
+           const unsigned levels=static_cast<unsigned>(
+                std::max(1.0,std::ceil(std::log2(ppd))-2.0))+1u;
+           const unsigned count=w*h;
+
+           if(!w || !h ||
+               uint64_t(w)*h>0xffffffffULL/8ULL ||
+               uint64_t(w)*h*8ULL>
+                   gpu->physicalDevice()->getProperties().limits.maxStorageBufferRange)
+                throw std::runtime_error(
+                    "Unsupported CIVDM buffer geometry");
+
+           if(!gpu->float64Enabled)
+               throw std::runtime_error(
+                   "CIVDM requires shaderFloat64");
+
+           auto civdmJndBuf=rgb_to_jnd_response_civdm_gpu_device(
+                *gpu,
+                options.at("--jnd-shader"),
+                *gpuLmsr.buffer,
+                *gpuAdapt.buffer,
+                w,h,double(nn)/(ppd*ppd),24.);
+
+            if(civdmJndBuf.bytes!=count*4u)
+               throw std::runtime_error(
+                   "Invalid CIVDM JND buffer size");
+
+           auto& bands=std::string(side)=="reference"
+               ? refLaplacianResident
+               : testLaplacianResident;
+
+           if(!bands.empty())
+               throw std::runtime_error(
+                   "Duplicate CIVDM pyramid");
+
+           bands.reserve(levels);
+
+           const auto lapRuntime=
+               std::filesystem::path(
+                   options.at("--projection-shader")).parent_path();
+
+           auto lapAllocate=[&](unsigned bytes){
+
+               auto v=IQM::Bin::VulkanResource::createBuffer(
+                   d,p,bytes,
+                   vk::BufferUsageFlagBits::eStorageBuffer |
+                   vk::BufferUsageFlagBits::eTransferSrc |
+                   vk::BufferUsageFlagBits::eTransferDst,
+                   vk::MemoryPropertyFlagBits::eDeviceLocal);
+
+               v.first.bindMemory(v.second,0);
+
+               return GpuFloatBuffer{
+                   std::move(v.first),
+                   std::move(v.second),
+                   bytes,bytes/4u
+               };
+           };
+
+           auto lapRegion=[](const GpuFloatBuffer& b){
+               return FFTBufferRegion{
+                   *b.buffer,0,b.bytes
+               };
+           };
+
+           auto dummy32=lapAllocate(4u);
+           auto dummy64=lapAllocate(8u);
+           auto dummyNext=lapAllocate(8u);
+
+           auto lapDispatch=[&](
+               const GpuFloatBuffer& src32,
+               const GpuFloatBuffer& src64,
+               const GpuFloatBuffer& next,
+               GpuFloatBuffer& dst,
+               unsigned jump,
+               unsigned mode){
+
+               if(mode>4u || jump==0u ||
+                  2u*jump>=std::min(w,h))
+                   throw std::runtime_error(
+                       "Invalid CIVDM dispatch parameters");
+
+               const unsigned groups=(count+63u)/64u;
+
+               const unsigned gx=std::min(
+                   groups,std::min(
+                       32768u,p.getProperties().limits.
+                           maxComputeWorkGroupCount[0]));
+
+               if(!gx)
+                   throw std::runtime_error(
+                       "Invalid CIVDM dispatch geometry");
+
+               const unsigned gy=(groups+gx-1u)/gx;
+
+               if(gy>p.getProperties().limits.
+                       maxComputeWorkGroupCount[1])
+                   throw std::runtime_error(
+                       "CIVDM dispatch exceeds device limits");
+
+               CSFDispatchSingle job(
+                   d,p,lapRuntime,
+                   CSFKernelSingle::Laplacian,
+                   {
+                       lapRegion(src32),
+                       lapRegion(src64),
+                       lapRegion(next),
+                       lapRegion(dst)
+                   },
+                   {w,h,jump,mode},
+                   gx,gy,gpu->float64Enabled);
+
+               gpu->cmdBuf()->reset();
+
+               gpu->cmdBuf()->begin(
+                   vk::CommandBufferBeginInfo{
+                       .flags=vk::CommandBufferUsageFlagBits::
+                           eOneTimeSubmit});
+
+               job.record(*gpu->cmdBuf());
+
+               gpu->cmdBuf()->end();
+
+               vk::CommandBuffer cmd=*gpu->cmdBuf();
+
+               vk::raii::Fence fence(
+                   d,vk::FenceCreateInfo{});
+
+               gpu->queue()->submit(
+                   vk::SubmitInfo{
+                       .commandBufferCount=1,
+                       .pCommandBuffers=&cmd},
+                   fence);
+
+               gpu->waitForFence(fence);
+
+               gpu->cmdBuf()->reset();
+
+               ++civdmLaplacianDispatches;
+           };
+
+           std::optional<GpuFloatBuffer> current;
+
+           for(unsigned b=0;b+1u<levels;++b){
+
+               const unsigned jump=1u<<b;
+
+               auto vertical=lapAllocate(count*8u);
+               auto next=lapAllocate(count*8u);
+
+               lapDispatch(
+                   b==0u?civdmJndBuf:dummy32,
+                   b==0u?dummy64:*current,
+                   dummyNext,
+                   vertical,
+                   jump,
+                   b==0u?0u:1u);
+
+               lapDispatch(
+                   dummy32,
+                   vertical,
+                   dummyNext,
+                   next,
+                   jump,
+                   2u);
+
+               bands.emplace_back(
+                   lapAllocate(count*8u));
+
+               lapDispatch(
+                   b==0u?civdmJndBuf:dummy32,
+                   b==0u?dummy64:*current,
+                   next,
+                   bands.back(),
+                   jump,
+                   b==0u?3u:4u);
+
+               current.emplace(std::move(next));
+           }
+
+           bands.emplace_back(std::move(*current));
+
+           const char* civdmDiagEnv=
+               std::getenv("IQM_HDRVDP3_CIVDM_DIAG");
+
+           if(civdmDiagEnv &&
+              std::string(civdmDiagEnv)=="1"){
+
+               const auto jndValues=readback(civdmJndBuf);
+
+               dump(side,"civdm_jnd",jndValues);
+
+               for(unsigned bi=0;bi<bands.size();++bi){
+
+                   const auto raw=readback(bands[bi]);
+
+                   if(raw.size()!=size_t(count)*2u)
+                       throw std::runtime_error(
+                           "Invalid CIVDM FP64 export size");
+
+                   const auto stage=
+                       std::string("civdm_lap64_b")+
+                       std::to_string(bi);
+
+                   dump(side,stage.c_str(),raw);
+               }
+
+               log<<side
+                  <<" civdm_diagnostic_exports=6"
+                  <<" diagnostic_readbacks=6\n"
+                  <<std::flush;
+           }
+
+           if(bands.size()!=levels)
+               throw std::runtime_error(
+                   "Invalid CIVDM band count");
+
+           log<<side
+              <<" civdm_laplacian_bands="<<bands.size()
+              <<" width="<<w
+              <<" height="<<h
+              <<" cumulative_dispatches="
+              <<civdmLaplacianDispatches
+              <<" intermediate_readbacks=0\n"
+              <<std::flush;
+       }
+
+       if(residentCsf){
           auto& adaptSlot=
               std::string(side)=="reference"
               ? refAdaptationResident
@@ -1406,11 +1811,86 @@ if(!fftwReport)
       throw std::invalid_argument("--full-gpu requires a Vulkan-enabled HDRVDP3 build");
 #endif
     }
+    if(nativeInput) throw std::runtime_error("Native input CPU path forbidden");
     auto linear=pq_to_display_single(encoded,{200.,.005,2000.});encoded.clear();encoded.shrink_to_fit();
     if(diagRun) dump(side,"pq",linear);
     auto result=diagRun ? prepare_quality_side_single_diagnostic(linear,w,h,ppd,xyz,spectral,backend,matrices,adaptationInput,padding,[&](const char* stage,std::span<const float> v){dump(side,stage,v);}) : prepare_quality_side_single(linear,w,h,ppd,xyz,spectral,backend,matrices,adaptationInput,padding);
     if(diagRun){dump(side,"sp0_base",std::span<const float>(&result.pyramid.base_mean,1));for(size_t bi=0;bi<result.pyramid.bands.size();++bi)dump(side,(std::string("sp0_b")+std::to_string(bi)).c_str(),result.pyramid.bands[bi].values);}log<<side<<" ready\n"<<std::flush;return result;
   };
+
+ // HDRVDP3_STRICT_RESIDENT_EXECUTION_GUARD
+ const bool strictResidentExecution =
+     envEnabled("IQM_HDRVDP3_STRICT_RESIDENT");
+
+ if(strictResidentExecution){
+
+     if(!residentQualityNoFftw ||
+        !fullGpu ||
+        cpuSp0 ||
+        !residentMutual ||
+        !residentResidual ||
+        !residentCsf ||
+        !residentMasking ||
+        !residentComparison ||
+        !residentPooling ||
+        !residentFinalScore ||
+        !residentVisibility ||
+        (taskCivdm && !residentCivdm) ||
+        (!taskCivdm && residentCivdm) ||
+        !envEnabled("IQM_HDRVDP3_RESIDENT_JND"))
+         throw std::runtime_error(
+             "Strict resident HDRVDP3: incomplete GPU execution configuration");
+
+     if(diagRun ||
+        opticalDiag ||
+        envEnabled("IQM_HDRVDP3_INPUT_RESIZE_VERIFY") ||
+        envEnabled("IQM_HDRVDP3_RESIDUAL_COMPARE") ||
+        (std::getenv("IQM_HDRVDP3_RESIDENT_JND_DIAG") && *std::getenv("IQM_HDRVDP3_RESIDENT_JND_DIAG")) ||
+        envEnabled("IQM_HDRVDP3_CIVDM_DIAG") ||
+        envEnabled("IQM_HDRVDP3_CIVDM_PIXEL_DIAG") ||
+        envEnabled("IQM_HDRVDP3_VISIBILITY_DIAG") ||
+        envEnabled("IQM_HDRVDP3_MASKING_INPUT_DIAG") ||
+        envEnabled("IQM_HDRVDP3_PROBABILITY_DIAG") ||
+        (std::getenv("IQM_HDRVDP3_GAUSSIAN_DIAG_DIR") && *std::getenv("IQM_HDRVDP3_GAUSSIAN_DIAG_DIR")))
+         throw std::runtime_error(
+             "Strict resident HDRVDP3: diagnostic execution forbidden");
+
+     int strictWidth=0, strictHeight=0, strictChannels=0;
+
+     if(nativeInput){ strictWidth=int(nativeW); strictHeight=int(nativeH); strictChannels=3; }
+     else if(!stbi_info(
+         options.at("--ref").c_str(),
+         &strictWidth,
+         &strictHeight,
+         &strictChannels))
+         throw std::runtime_error(
+             "Strict resident HDRVDP3: reference image header read failed");
+
+     const bool allowEngineeringNative =
+        envEnabled("IQM_HDRVDP3_ALLOW_ENGINEERING_NATIVE");
+
+    const bool supportedStrictGeometry =
+        (strictWidth==960 && strictHeight==540) ||
+        (strictWidth==1920 && strictHeight==1080) ||
+        (strictWidth==3840 && strictHeight==2160) ||
+        (strictWidth==384 && strictHeight==512) ||
+        (strictWidth==768 && strictHeight==1024) ||
+        (allowEngineeringNative && strictWidth==512 && strictHeight==768);
+
+    const bool supportedStrictPpd =
+        (ppd==62.729130063099447) ||
+        (ppd==52.722441427310379) ||
+        (allowEngineeringNative && strictWidth==512 && strictHeight==768 && ppd==30.0);
+
+    if(!nativeInput && (!supportedStrictGeometry || !supportedStrictPpd))
+         throw std::runtime_error(
+             "Strict resident HDRVDP3: unsupported resolution or viewing profile");
+
+     backendName="vulkan-strict-resident";
+     log<<"strict_resident_configuration_verified=1\n"
+        <<std::flush;
+ }
+
  auto reference=prepare(options.at("--ref"),"reference"),test=prepare(options.at("--input"),"test");
 #if defined(IQM_HDRVDP3_HYBRID) && defined(IQM_HDRVDP3_MUTUAL)
  std::vector<std::vector<float>> residentMasks;
@@ -1498,11 +1978,29 @@ if(!fftwReport)
       const auto& a=r.bands.back();
       const auto& z=t.bands.back();
 
-      if(rb.width!=240 || rb.height!=135 ||
-         tb.width!=rb.width || tb.height!=rb.height ||
-         r.bands.size()!=6 || t.bands.size()!=6 ||
-         a.bytes!=240u*135u*4u || z.bytes!=a.bytes)
-          throw std::runtime_error("Unsupported resident residual geometry");
+      const uint64_t residualCount64 =
+           uint64_t(rb.width)*uint64_t(rb.height);
+
+       if(rb.width==0 || rb.height==0 ||
+          residualCount64>0xffffffffULL/8ULL ||
+          tb.width!=rb.width || tb.height!=rb.height ||
+          r.bands.size()<2 ||
+          t.bands.size()!=r.bands.size() ||
+          a.bytes!=residualCount64*4ULL ||
+          z.bytes!=a.bytes)
+           throw std::runtime_error("Unsupported resident residual geometry");
+
+       const unsigned residualCount =
+           static_cast<unsigned>(residualCount64);
+
+       const unsigned residualSpectrumBytes =
+           residualCount*8u;
+
+       log<<"resident_residual_width="<<rb.width
+          <<" height="<<rb.height
+          <<" bands="<<r.bands.size()
+          <<" spectrum_bytes="<<residualSpectrumBytes
+          <<'\n'<<std::flush;
 
       const auto& d=*gpu->device();
       const auto& p=*gpu->physicalDevice();
@@ -1518,7 +2016,7 @@ if(!fftwReport)
           return v;
       };
 
-      auto spectrum=alloc(240u*135u*8u,
+      auto spectrum=alloc(residualSpectrumBytes,
           vk::MemoryPropertyFlagBits::eDeviceLocal);
 
       auto selection=alloc(12,
@@ -1536,7 +2034,7 @@ if(!fftwReport)
           d,p,*(*gpu->queue()),*(*gpu->cmdPool()),
           {{*a.buffer,0,a.bytes},
            {*z.buffer,0,z.bytes},
-           {*spectrum.first,0,240u*135u*8u},
+           {*spectrum.first,0,residualSpectrumBytes},
            {*selection.first,0,12},
            {*frequency.first,0,8}},
           runtime,rb.width,rb.height,
@@ -1591,7 +2089,7 @@ if(!fftwReport)
       gpu->cmdBuf()->reset();
 
       if(selected[1]!=0 ||
-         selected[0]>=240u*135u ||
+         selected[0]>=residualCount ||
          !std::isfinite(residualFrequency) ||
          residualFrequency<0)
           throw std::runtime_error("Invalid GPU residual output");
@@ -2000,7 +2498,601 @@ if(!fftwReport)
               <<bi<<" complete\n"<<std::flush;
        }
 
-       std::ofstream csfReport(
+       if(residentCivdm){
+            if(refLaplacianResident.size()<2 || testLaplacianResident.size()!=refLaplacianResident.size())
+                throw std::runtime_error(
+                    "Missing CIVDM Laplacian bands");
+
+            if(!w || !h ||
+               uint64_t(w)*h>0xffffffffULL/8ULL ||
+               uint64_t(w)*h*8ULL>
+                   gpu->physicalDevice()->getProperties().limits.maxStorageBufferRange)
+                throw std::runtime_error(
+                    "Unsupported CIVDM buffer geometry");
+
+            const unsigned beforeCivdmCsf =
+                residentCsfDispatches;
+
+            auto refLog=allocateCsf(pixels*4u);
+            auto testLog=allocateCsf(pixels*4u);
+
+            dispatchLinear(
+                CSFKernelSingle::CivdmLog,
+                {
+                    csfRegion(*refAdaptationResident),
+                    csfRegion(refLog)
+                },
+                pixels);
+
+            dispatchLinear(
+                CSFKernelSingle::CivdmLog,
+                {
+                    csfRegion(*testAdaptationResident),
+                    csfRegion(testLog)
+                },
+                pixels);
+
+            refCivdmSensitivity.reserve(4);
+            testCivdmSensitivity.reserve(4);
+
+            auto unusedNoise=allocateCsf(8u);
+
+            for(unsigned bi=0;bi+1<refLaplacianResident.size();++bi){
+
+                const double rho =
+                    bi==0u
+                    ? ppd/2.0
+                    : std::ldexp(0.3228,-int(bi-1u))
+                        *ppd/2.0;
+
+                if(rho<=2.0)
+                    throw std::runtime_error(
+                        "Unexpected CIVDM active frequency");
+
+                const uint64_t bits =
+                    std::bit_cast<uint64_t>(rho);
+
+                auto grid=allocateCsf(256u*4u);
+                auto sensitivity=allocateCsf(256u*4u);
+                auto slopes=allocateCsf(255u*4u);
+
+                dispatchCsf(
+                    CSFKernelSingle::Generate,
+                    {
+                        csfRegion(refLog),
+                        csfRegion(*residualFrequencyResident),
+                        csfRegion(grid),
+                        csfRegion(sensitivity),
+                        csfRegion(slopes),
+                        csfRegion(unusedNoise)
+                    },
+                    {
+                        uint32_t(bits),
+                        uint32_t(bits>>32),
+                        w,h,0u
+                    },
+                    4,1);
+
+                refCivdmSensitivity.emplace_back(
+                    allocateCsf(pixels*4u));
+
+                testCivdmSensitivity.emplace_back(
+                    allocateCsf(pixels*4u));
+
+                dispatchLinear(
+                    CSFKernelSingle::Sample,
+                    {
+                        csfRegion(refLog),
+                        csfRegion(grid),
+                        csfRegion(sensitivity),
+                        csfRegion(slopes),
+                        csfRegion(
+                            refCivdmSensitivity.back())
+                    },
+                    pixels);
+
+                dispatchLinear(
+                    CSFKernelSingle::Sample,
+                    {
+                        csfRegion(testLog),
+                        csfRegion(grid),
+                        csfRegion(sensitivity),
+                        csfRegion(slopes),
+                        csfRegion(
+                            testCivdmSensitivity.back())
+                    },
+                    pixels);
+
+                log<<"civdm_csf_band="<<bi
+                   <<" frequency="<<rho
+                   <<" reference_map=1"
+                   <<" test_map=1\n"<<std::flush;
+            }
+
+            log<<"civdm_csf_reference_maps="
+               <<refCivdmSensitivity.size()
+               <<" civdm_csf_test_maps="
+               <<testCivdmSensitivity.size()
+               <<" civdm_csf_dispatches="
+               <<residentCsfDispatches-beforeCivdmCsf
+               <<" intermediate_readbacks=0\n"
+               <<std::flush;
+        }
+
+        if(residentCivdm){
+
+            if(refCivdmSensitivity.size()+1!=refLaplacianResident.size() || testCivdmSensitivity.size()!=refCivdmSensitivity.size() ||
+               refLaplacianResident.size()<2 || testLaplacianResident.size()!=refLaplacianResident.size())
+                throw std::runtime_error(
+                    "Incomplete CIVDM input buffers");
+
+            const unsigned civdmCount=pixels;
+
+            auto loss=allocateCsf(civdmCount*4u);
+            auto ampl=allocateCsf(civdmCount*4u);
+
+            auto refDilated=allocateCsf(civdmCount*8u);
+            auto testDilated=allocateCsf(civdmCount*8u);
+
+            const double pf=taskPsychSlope;
+            const double a=std::pow(
+                -std::log(0.5),1.0/pf);
+
+            const uint64_t pfBits=
+                std::bit_cast<uint64_t>(pf);
+
+            const uint64_t aBits=
+                std::bit_cast<uint64_t>(a);
+
+            unsigned civdmDispatches=0;
+
+            auto dispatchCivdm=[
+                &](CSFKernelSingle kernel,
+                    const std::vector<FFTBufferRegion>& regions,
+                    const std::vector<uint32_t>& words){
+
+                const unsigned groups=
+                    (civdmCount+63u)/64u;
+
+                const unsigned gx=
+                    std::min(groups,32768u);
+
+                const unsigned gy=
+                    (groups+gx-1u)/gx;
+
+                dispatchCsf(
+                    kernel,regions,words,gx,gy);
+
+                ++civdmDispatches;
+            };
+
+            auto probability=[
+                &](unsigned mode,unsigned bi){
+
+                dispatchCivdm(
+                    CSFKernelSingle::CivdmProbability,
+                    {
+                        csfRegion(refLaplacianResident[bi]),
+                        csfRegion(testLaplacianResident[bi]),
+                        csfRegion(refDilated),
+                        csfRegion(testDilated),
+                        csfRegion(refCivdmSensitivity[bi]),
+                        csfRegion(testCivdmSensitivity[bi]),
+                        csfRegion(loss),
+                        csfRegion(ampl)
+                    },
+                    {
+                        civdmCount,mode,bi,
+                        uint32_t(pfBits),
+                        uint32_t(pfBits>>32),
+                        uint32_t(aBits),
+                        uint32_t(aBits>>32)
+                    });
+            };
+
+            probability(0u,0u);
+
+            for(unsigned bi=0;bi+1<refLaplacianResident.size();++bi){
+
+                const unsigned radius=3u<<bi;
+
+                dispatchCivdm(
+                    CSFKernelSingle::CivdmDilate,
+                    {
+                        csfRegion(refLaplacianResident[bi]),
+                        csfRegion(refDilated)
+                    },
+                    {w,h,radius});
+
+                dispatchCivdm(
+                    CSFKernelSingle::CivdmDilate,
+                    {
+                        csfRegion(testLaplacianResident[bi]),
+                        csfRegion(testDilated)
+                    },
+                    {w,h,radius});
+
+                probability(1u,bi);
+
+                const char* pixelDiagEnv =
+                    std::getenv("IQM_HDRVDP3_CIVDM_PIXEL_DIAG");
+
+                if(pixelDiagEnv &&
+                   std::string(pixelDiagEnv)=="1") {
+
+
+
+                    const unsigned pointsAll[][2] = {
+                        {1257,1729},
+                        {3753,2066},
+                        {1525,1628},
+                        {729,1460},
+                        {1375,1397},
+                        {3620,809},
+                        {1598,394},
+                        {2145,1487},
+                        {604,1833},
+                        {800,1074},
+                        {2668,1290},
+                        {1772,1443},
+                        {2004,2112},
+                        {352,884},
+                        {297,240},
+                        {332,407}
+                    };
+                    std::vector<std::array<unsigned,2>> points;
+                    for(const auto& pxy:pointsAll){ if(pxy[0]<w && pxy[1]<h) points.push_back({pxy[0],pxy[1]}); }
+                    if(points.empty()) points.push_back({0u,0u});
+
+                    auto sparseReadback = [&](
+                        const GpuFloatBuffer& b,
+                        unsigned elementBytes) {
+
+                        if(elementBytes!=4u &&
+                           elementBytes!=8u)
+                            throw std::runtime_error(
+                                "Invalid diagnostic element size");
+
+                        const unsigned pointCount=static_cast<unsigned>(points.size());
+
+                        const unsigned transferBytes=
+                            pointCount*elementBytes;
+
+                        std::vector<vk::BufferCopy> regions;
+                        regions.reserve(pointCount);
+
+                        for(unsigned k=0;k<pointCount;++k) {
+
+                            const unsigned x=points[k][0];
+                            const unsigned y=points[k][1];
+
+                            if(x>=w || y>=h)
+                                throw std::runtime_error(
+                                    "Diagnostic coordinate invalid");
+
+                            const vk::DeviceSize offset=
+                                (vk::DeviceSize(y)*w+x)
+                                *elementBytes;
+
+                            if(offset+elementBytes>b.bytes)
+                                throw std::runtime_error(
+                                    "Diagnostic buffer bounds");
+
+                            regions.push_back(vk::BufferCopy{
+                                offset,
+                                vk::DeviceSize(k)*elementBytes,
+                                elementBytes
+                            });
+                        }
+
+                        auto staging=
+                            IQM::Bin::VulkanResource::createBuffer(
+                                *gpu->device(),
+                                *gpu->physicalDevice(),
+                                transferBytes,
+                                vk::BufferUsageFlagBits::eTransferDst,
+                                vk::MemoryPropertyFlagBits::eHostVisible |
+                                vk::MemoryPropertyFlagBits::eHostCoherent);
+
+                        staging.first.bindMemory(staging.second,0);
+
+                        gpu->cmdBuf()->reset();
+
+                        gpu->cmdBuf()->begin(
+                            vk::CommandBufferBeginInfo{
+                                .flags=vk::CommandBufferUsageFlagBits::
+                                    eOneTimeSubmit
+                            });
+
+                        vk::BufferMemoryBarrier rbBarrier{
+                            .srcAccessMask=
+                                vk::AccessFlagBits::eMemoryWrite,
+                            .dstAccessMask=
+                                vk::AccessFlagBits::eTransferRead,
+                            .srcQueueFamilyIndex=
+                                VK_QUEUE_FAMILY_IGNORED,
+                            .dstQueueFamilyIndex=
+                                VK_QUEUE_FAMILY_IGNORED,
+                            .buffer=*b.buffer,
+                            .offset=0,
+                            .size=b.bytes
+                        };
+
+                        gpu->cmdBuf()->pipelineBarrier(
+                            vk::PipelineStageFlagBits::eAllCommands,
+                            vk::PipelineStageFlagBits::eTransfer,
+                            {},{},{rbBarrier},{});
+
+                        gpu->cmdBuf()->copyBuffer(
+                            *b.buffer,
+                            *staging.first,
+                            regions);
+
+                        vk::MemoryBarrier hostBarrier{
+                            .srcAccessMask=
+                                vk::AccessFlagBits::eTransferWrite,
+                            .dstAccessMask=
+                                vk::AccessFlagBits::eHostRead
+                        };
+
+                        gpu->cmdBuf()->pipelineBarrier(
+                            vk::PipelineStageFlagBits::eTransfer,
+                            vk::PipelineStageFlagBits::eHost,
+                            {},{hostBarrier},{},{});
+
+                        gpu->cmdBuf()->end();
+
+                        vk::CommandBuffer command=
+                            *gpu->cmdBuf();
+
+                        vk::raii::Fence fence(
+                            *gpu->device(),
+                            vk::FenceCreateInfo{});
+
+                        gpu->queue()->submit(
+                            vk::SubmitInfo{
+                                .commandBufferCount=1,
+                                .pCommandBuffers=&command
+                            },fence);
+
+                        gpu->waitForFence(fence);
+
+                        std::vector<float> values(
+                            transferBytes/4u);
+
+                        void* mapped=
+                            staging.second.mapMemory(
+                                0,transferBytes);
+
+                        std::memcpy(
+                            values.data(),
+                            mapped,
+                            transferBytes);
+
+                        staging.second.unmapMemory();
+
+                        gpu->cmdBuf()->reset();
+
+                        return values;
+                    };
+
+                    const auto rb=sparseReadback(
+                        refLaplacianResident[bi],8u);
+
+                    const auto tb=sparseReadback(
+                        testLaplacianResident[bi],8u);
+
+                    const auto rd=sparseReadback(
+                        refDilated,8u);
+
+                    const auto td=sparseReadback(
+                        testDilated,8u);
+
+                    const auto rc=sparseReadback(
+                        refCivdmSensitivity[bi],4u);
+
+                    const auto tc=sparseReadback(
+                        testCivdmSensitivity[bi],4u);
+
+                    const auto ls=sparseReadback(loss,4u);
+                    const auto as=sparseReadback(ampl,4u);
+
+                    auto get64 = [](
+                        const std::vector<float>& v,
+                        size_t i) {
+
+                        const uint64_t lo =
+                            std::bit_cast<uint32_t>(
+                                v.at(2*i));
+
+                        const uint64_t hi =
+                            std::bit_cast<uint32_t>(
+                                v.at(2*i+1));
+
+                        return std::bit_cast<double>(
+                            lo | (hi<<32));
+                    };
+
+                    std::ofstream csv(
+                        out/"civdm_pixel_diagnostics.csv",
+                        bi==0u
+                            ? std::ios::trunc
+                            : std::ios::app);
+
+                    if(!csv)
+                        throw std::runtime_error(
+                            "Cannot open CIVDM diagnostics");
+
+                    csv<<std::setprecision(17);
+
+                    if(bi==0u)
+                        csv<<"band,x,y,ref_band,test_band,"
+                           <<"ref_dil,test_dil,"
+                           <<"ref_csf,test_csf,"
+                           <<"loss_sum,ampl_sum\n";
+
+                    for(const auto& xy:points) {
+
+                        const unsigned x=xy[0];
+                        const unsigned y=xy[1];
+
+                        if(x>=w || y>=h)
+                            throw std::runtime_error(
+                                "Diagnostic pixel out of bounds");
+
+                        const size_t i=static_cast<size_t>(&xy-&points[0]);
+
+                        csv<<bi<<','<<x<<','<<y<<','
+                           <<get64(rb,i)<<','
+                           <<get64(tb,i)<<','
+                           <<get64(rd,i)<<','
+                           <<get64(td,i)<<','
+                           <<rc.at(i)<<','
+                           <<tc.at(i)<<','
+                           <<ls.at(i)<<','
+                           <<as.at(i)<<'\n';
+                    }
+
+                    if(!csv)
+                        throw std::runtime_error(
+                            "CIVDM diagnostic write failed");
+
+                    log<<"civdm_pixel_diag_band="<<bi
+                       <<" pixels=14"
+                       <<" diagnostic_readbacks=8 sparse_bytes=672\n"
+                       <<std::flush;
+                }
+
+                log<<"civdm_probability_band="<<bi
+                   <<" radius="<<radius
+                   <<" complete=1\n"<<std::flush;
+            }
+
+            probability(2u,0u);
+
+            auto exportCivdmF64FromF32=[
+                &](const GpuFloatBuffer& buffer,
+                    const char* filename){
+
+                const auto values=readback(buffer);
+
+                if(values.size()*sizeof(float)!=buffer.bytes)
+                    throw std::runtime_error(
+                        "CIVDM map readback size mismatch");
+
+                std::vector<double> out64(values.size());
+                for(size_t i=0;i<values.size();++i) out64[i]=static_cast<double>(values[i]);
+
+                std::ofstream file(
+                    out/filename,std::ios::binary);
+
+                file.write(
+                    reinterpret_cast<const char*>(
+                        out64.data()),
+                    static_cast<std::streamsize>(
+                        out64.size()*sizeof(double)));
+
+                if(!file)
+                    throw std::runtime_error(
+                        "CIVDM map export failed");
+            };
+
+            exportCivdmF64FromF32(loss,"civdm_loss.f64");
+            exportCivdmF64FromF32(ampl,"civdm_ampl.f64");
+
+            // Contrast reversal is disabled.
+            // Initialize two distinct GPU buffers to zero
+            // and export the first as raw Float64 zero bits.
+
+            auto rev=allocateCsf(civdmCount*8u);
+            auto revDummy=allocateCsf(civdmCount*8u);
+
+            const unsigned zeroCount=civdmCount*2u;
+            const unsigned zeroGroups=(zeroCount+63u)/64u;
+            const unsigned zeroGX=
+                std::min(zeroGroups,32768u);
+            const unsigned zeroGY=
+                (zeroGroups+zeroGX-1u)/zeroGX;
+
+            dispatchCsf(
+                CSFKernelSingle::CivdmProbability,
+                {
+                    csfRegion(refLaplacianResident[0]),
+                    csfRegion(testLaplacianResident[0]),
+                    csfRegion(refDilated),
+                    csfRegion(testDilated),
+                    csfRegion(refCivdmSensitivity[0]),
+                    csfRegion(testCivdmSensitivity[0]),
+                    csfRegion(rev),
+                    csfRegion(revDummy)
+                },
+                {
+                    zeroCount,0u,0u,
+                    uint32_t(pfBits),
+                    uint32_t(pfBits>>32),
+                    uint32_t(aBits),
+                    uint32_t(aBits>>32)
+                },
+                zeroGX,zeroGY);
+
+            ++civdmDispatches;
+
+            {
+                const auto values=readback(rev);
+                if(values.size()*sizeof(float)!=rev.bytes)
+                    throw std::runtime_error("CIVDM rev readback size mismatch");
+                std::vector<double> out64(values.size());
+                for(size_t i=0;i<values.size();++i) out64[i]=static_cast<double>(values[i]);
+                std::ofstream file(out/"civdm_rev.f64",std::ios::binary);
+                file.write(reinterpret_cast<const char*>(out64.data()), static_cast<std::streamsize>(out64.size()*sizeof(double)));
+                if(!file) throw std::runtime_error("CIVDM rev export failed");
+            }
+
+            std::ofstream civdmMetadata(
+                out/"civdm_maps.txt");
+
+            civdmMetadata
+                <<"task=civdm\n"
+                <<"width="<<w<<'\n'
+                <<"height="<<h<<'\n'
+                <<"layout=row-major\n"
+                <<"byte_order=little-endian\n"
+                <<"loss=civdm_loss.f64\n"
+                <<"ampl=civdm_ampl.f64\n"
+                <<"rev=civdm_rev.f64\n"
+                <<"reversal_enabled=0\n"
+                <<"active_bands="<<refCivdmSensitivity.size()<<'\n'
+                <<"values_per_map="<<civdmCount<<'\n'
+                <<"civdm_dispatches="<<civdmDispatches<<'\n'
+                <<"final_map_readbacks=3\n"
+                <<"final_map_readback_bytes="
+                <<uint64_t(civdmCount)*16u<<'\n'
+                <<"intermediate_map_readbacks=0\n"
+                <<"cpu_map_computation=0\n"
+                <<"numerical_parity_verified=0\n";
+
+            if(!civdmMetadata)
+                throw std::runtime_error(
+                    "CIVDM metadata export failed");
+
+            log<<"civdm_final_maps=complete"
+               <<" dispatches="<<civdmDispatches
+               <<" final_readbacks=3"
+               <<" intermediate_readbacks=0\n"
+               <<std::flush;
+        }
+
+        // Memory safety: release CIVDM/Laplacian/adaptation inputs after CIVDM export.
+        refLaplacianResident.clear(); refLaplacianResident.shrink_to_fit();
+        testLaplacianResident.clear(); testLaplacianResident.shrink_to_fit();
+        refCivdmSensitivity.clear(); refCivdmSensitivity.shrink_to_fit();
+        testCivdmSensitivity.clear(); testCivdmSensitivity.shrink_to_fit();
+        refAdaptationResident.reset();
+        testAdaptationResident.reset();
+        residualFrequencyResident.reset();
+        writeMemoryReport("after_civdm_release");
+
+        std::ofstream csfReport(
            out/"resident_csf_compute.txt");
 
        csfReport
@@ -2014,7 +3106,7 @@ if(!fftwReport)
            <<"resize_plan_uploads="
            <<residentCsfPlanUploads<<'\n'
            <<"csf_output_readbacks=0\n"
-           <<"quality_consumer_connected=0\n";
+           <<"quality_consumer_connected="<<residentMasking<<'\n';
 
        if(!csfReport)
            throw std::runtime_error(
@@ -2058,14 +3150,11 @@ if(!fftwReport)
            };
 
            const double maskingP=std::pow(10.,.3424);
-           const float maskingQ=float(
-               std::pow(10.,.108934275615));
+           const float maskingQ=taskMaskQ;
 
-           const float maskingKs=float(
-               std::pow(10.,1.41846291721));
+           const float maskingKs=taskMaskSelf;
 
-           const float maskingKn=float(
-               std::pow(10.,.136877512403));
+           const float maskingKn=taskMaskXN;
 
            const uint64_t pBits=
                std::bit_cast<uint64_t>(maskingP);
@@ -2173,13 +3262,999 @@ if(!fftwReport)
                    },
                    mn);
 
+
+                // M3E34_MASKING_INPUT_DIAGNOSTICS
+                const char* maskingDiagEnv =
+                    std::getenv("IQM_HDRVDP3_MASKING_INPUT_DIAG");
+
+                if(maskingDiagEnv &&
+                   std::string(maskingDiagEnv) == "1")
+                {
+                    auto exportMaskingInput =
+                        [&](const char* name, const auto& buffer)
+                    {
+                        const auto values = readback(buffer);
+                        const auto stage =
+                            std::string(name) + "_b" +
+                            std::to_string(b);
+
+                        dump("masking", stage.c_str(), values);
+                    };
+
+                    exportMaskingInput("reference", r.bands[b]);
+                    exportMaskingInput("test", t.bands[b]);
+                    exportMaskingInput("mutual", residentMutualBuffers[b]);
+                    exportMaskingInput("neighbor", neighbor);
+                    exportMaskingInput("csf", residentCsfSensitivity[b]);
+                    exportMaskingInput("raw", residentRawDifferences.back());
+
+                    if(b + 1 == bandCount)
+                        exportMaskingInput("noise", *residentCsfNoise);
+                }
+
                totalRawValues+=mn;
 
                log<<"resident_masking_band="
                   <<b<<" complete\n"<<std::flush;
            }
 
-           residentMaskingDispatches=
+           // Memory safety: mutual/CSF buffers no longer needed after masking.
+           residentMutualBuffers.clear(); residentMutualBuffers.shrink_to_fit();
+           residentCsfSensitivity.clear(); residentCsfSensitivity.shrink_to_fit();
+           residentCsfNoise.reset();
+           writeMemoryReport("after_masking_release");
+
+            if(residentVisibility){
+
+                const unsigned visibilityStart =
+                    residentCsfDispatches;
+
+                const float pf = float(taskPsychSlope / maskingP);
+
+                const char* allowEng = std::getenv("IQM_HDRVDP3_ALLOW_ENGINEERING_NATIVE");
+                const bool engineeringNative = allowEng && std::string(allowEng)=="1";
+                if((!engineeringNative && bandCount!=6) ||
+                   residentRawDifferences.size()!=bandCount)
+                    throw std::runtime_error(
+                        "Visibility SP0 band count mismatch bandCount="+std::to_string(bandCount)+" raw="+std::to_string(residentRawDifferences.size()));
+
+                residentVisibilityBands.reserve(bandCount);
+
+                // M2E: optional intermediate validation export.
+                const char* visibilityDiagEnv =
+                    std::getenv("IQM_HDRVDP3_VISIBILITY_DIAG");
+
+                const bool visibilityDiag =
+                    visibilityDiagEnv &&
+                    std::string(visibilityDiagEnv) == "1";
+
+                if (visibilityDiag) {
+                    for (size_t bi = 0;
+                         bi < residentRawDifferences.size(); ++bi) {
+
+                        const auto values =
+                            readback(residentRawDifferences[bi]);
+
+                        const auto stage =
+                            std::string("raw_b") + std::to_string(bi);
+
+                        dump("visibility", stage.c_str(), values);
+                    }
+                }
+
+                size_t visibilityValues=0;
+
+                for(size_t b=0;b<bandCount;++b){
+
+                    const auto& geometry =
+                        reference.pyramid.bands[b];
+
+                    const unsigned n =
+                        geometry.width*geometry.height;
+
+                    const auto& raw =
+                        residentRawDifferences[b];
+
+                    if(!n || raw.bytes!=n*4u)
+                        throw std::runtime_error(
+                            "Visibility input shape mismatch");
+
+                    const float bandNorm =
+                        float(1u << unsigned(b));
+
+                    residentVisibilityBands.emplace_back(
+                        allocateCsf(n*4u));
+
+                    dispatchMaskLinear(
+                        CSFKernelSingle::VisibilityBand,
+                        {
+                            csfRegion(raw),
+                            csfRegion(
+                                residentVisibilityBands.back())
+                        },
+                        {
+                            n,
+                            std::bit_cast<uint32_t>(pf),
+                            std::bit_cast<uint32_t>(bandNorm)
+                        },
+                        n);
+
+                    if (visibilityDiag) {
+                        const auto values =
+                            readback(residentVisibilityBands.back());
+
+                        const auto stage =
+                            std::string("band_b") + std::to_string(b);
+
+                        dump("visibility", stage.c_str(), values);
+                    }
+
+                    visibilityValues+=n;
+                }
+
+                {
+                    namespace RF =
+                        IQM::HDRVDP3::ReconstructionFilters;
+
+                    const unsigned reconStart =
+                        residentCsfDispatches;
+
+                    auto makeFilter=[&](const auto& values){
+                        auto buffer=allocateCsf(
+                            unsigned(values.size()*sizeof(double)),
+                            true);
+
+                        uploadPlan(buffer,values);
+                        return buffer;
+                    };
+
+                    auto lo0Filter=makeFilter(RF::lo0);
+                    auto hi0Filter=makeFilter(RF::hi0);
+                    auto loFilter=makeFilter(RF::lo);
+                    auto orientationFilter=
+                        makeFilter(RF::orientation);
+
+                    auto dummy32=allocateCsf(4u,true);
+                    auto dummy64=allocateCsf(8u,true);
+                    auto dummyAccum=allocateCsf(8u,true);
+
+                    uploadPlan(dummy32,
+                        std::array<float,1>{0.0f});
+
+                    uploadPlan(dummy64,
+                        std::array<double,1>{0.0});
+
+                    uploadPlan(dummyAccum,
+                        std::array<double,1>{0.0});
+
+                    auto reconstruct=[&](
+                        const GpuFloatBuffer& input,
+                        bool sourceDouble,
+                        unsigned iw,unsigned ih,
+                        unsigned ow,unsigned oh,
+                        const GpuFloatBuffer& filter,
+                        unsigned filterSize,
+                        unsigned stride,
+                        const GpuFloatBuffer* accum,
+                        bool absoluteOutput){
+
+                        const unsigned n=ow*oh;
+
+                        if(!iw || !ih || !ow || !oh ||
+                           (stride!=1u && stride!=2u) ||
+                           input.bytes!=iw*ih*
+                               (sourceDouble?8u:4u) ||
+                           (ow+stride-1u)/stride!=iw ||
+                           (oh+stride-1u)/stride!=ih ||
+                           filter.bytes!=
+                               filterSize*filterSize*8u ||
+                           (accum && accum->bytes!=n*8u))
+                            throw std::runtime_error(
+                                "Reconstruction shape mismatch in="+std::to_string(input.bytes)+" iw="+std::to_string(iw)+" ih="+std::to_string(ih)+" ow="+std::to_string(ow)+" oh="+std::to_string(oh)+" f="+std::to_string(filterSize)+" fb="+std::to_string(filter.bytes));
+
+                        auto output=allocateCsf(n*8u);
+
+                        dispatchMaskLinear(
+                            CSFKernelSingle::Reconstruction,
+                            {
+                                csfRegion(sourceDouble?
+                                    dummy32:input),
+
+                                csfRegion(sourceDouble?
+                                    input:dummy64),
+
+                                csfRegion(filter),
+
+                                csfRegion(accum?
+                                    *accum:dummyAccum),
+
+                                csfRegion(output)
+                            },
+                            {
+                                iw,ih,ow,oh,
+                                filterSize,filterSize,
+                                stride,
+                                sourceDouble?1u:0u,
+                                accum?1u:0u,
+                                absoluteOutput?1u:0u
+                            },
+                            n);
+
+                        return output;
+                    };
+
+                    std::optional<GpuFloatBuffer> current;
+
+                    const auto& lowest=
+                        reference.pyramid.bands[5];
+
+                    unsigned cw=lowest.width;
+                    unsigned ch=lowest.height;
+
+                    // Reconstruct orientation levels 4..1.
+
+                    for(int b=4;b>=1;--b){
+
+                        const auto& geometry=
+                            reference.pyramid.bands[size_t(b)];
+
+                        const unsigned bw=geometry.width;
+                        const unsigned bh=geometry.height;
+
+                        const auto& source=current?
+                            *current:residentVisibilityBands[5];
+
+                        auto upsampled=reconstruct(
+                            source,current.has_value(),
+                            cw,ch,bw,bh,
+                            loFilter,13u,2u,
+                            nullptr,false);
+
+                        auto combined=reconstruct(
+                            residentVisibilityBands[size_t(b)],
+                            false,bw,bh,bw,bh,
+                            orientationFilter,9u,1u,
+                            &upsampled,false);
+
+                        current.emplace(std::move(combined));
+
+                        cw=bw;
+                        ch=bh;
+                    }
+
+                    const auto& full=
+                        reference.pyramid.bands[0];
+
+                    if(!current ||
+                       cw!=full.width ||
+                       ch!=full.height)
+                        throw std::runtime_error(
+                            "Final reconstruction shape mismatch");
+
+                    auto lowpass=reconstruct(
+                        *current,true,
+                        cw,ch,cw,ch,
+                        lo0Filter,7u,1u,
+                        nullptr,false);
+
+                    residentSensitivityMap.emplace(
+                        reconstruct(
+                            residentVisibilityBands[0],
+                            false,cw,ch,cw,ch,
+                            hi0Filter,9u,1u,
+                            &lowpass,true));
+
+                    const unsigned reconDispatches=
+                        residentCsfDispatches-reconStart;
+
+                    if(reconDispatches!=10u)
+                        throw std::runtime_error(
+                            "Unexpected reconstruction dispatch count");
+
+                    std::ofstream reconReport(
+                        out/"resident_reconstruction.txt");
+
+                    reconReport
+                        <<"task="<<task<<"\n"
+                        <<"pyramid=SP0\n"
+                        <<"width="<<cw<<'\n'
+                        <<"height="<<ch<<'\n'
+                        <<"output_precision=FP64\n"
+                        <<"output_bytes="
+                        <<residentSensitivityMap->bytes<<'\n'
+                        <<"reconstruction_dispatches="
+                        <<reconDispatches<<'\n'
+                        <<"official_filter_coefficients=380\n"
+                        <<"visibility_input_reuploads=0\n"
+                        <<"reconstruction_readbacks=0\n"
+                        <<"spatial_integration_connected=1\n"
+                        <<"numerical_parity_verified=0\n";
+
+                    if(!reconReport)
+                        throw std::runtime_error(
+                            "Reconstruction report failed");
+
+                    log<<"resident_reconstruction=complete\n"
+                       <<std::flush;
+                }
+
+                // Visibility bands consumed by reconstruction; raw differences are still required by pooling.
+                residentVisibilityBands.clear(); residentVisibilityBands.shrink_to_fit();
+                // MAP90: raw differences remain resident until pooling has consumed all bands.
+                refPyramid.reset(); testPyramid.reset();
+                writeMemoryReport("after_reconstruction_release");
+
+                {
+                    if(!residentSensitivityMap)
+                        throw std::runtime_error(
+                            "Missing resident sensitivity map");
+                    writeMemoryReport("before_gaussian");
+
+                    const unsigned gw=
+                        reference.pyramid.bands[0].width;
+
+                    const unsigned gh=
+                        reference.pyramid.bands[0].height;
+
+                    const uint64_t gn=
+                        uint64_t(gw)*gh;
+
+                    const uint64_t spectrumBytes=
+                        gn*4u*16u;
+
+                    const auto limits=
+                        p.getProperties().limits;
+
+                    if(!gpu->float64Enabled ||
+                       !p.getFeatures().shaderFloat64)
+                        throw std::runtime_error(
+                            "Gaussian requires enabled FP64");
+
+                    if(!gw || !gh ||
+                       gw>3840u || gh>2160u ||
+                       spectrumBytes>limits.maxStorageBufferRange ||
+                       spectrumBytes>0xffffffffULL)
+                        throw std::runtime_error(
+                            "Unsupported Gaussian FFT buffer size");
+
+                    if(residentSensitivityMap->bytes!=gn*8u)
+                        throw std::runtime_error(
+                            "Gaussian input shape mismatch");
+
+                    const double integrationSigma=
+                        std::pow(10.0,taskSiSigma)*ppd;
+
+                    unsigned gaussianDiagnosticCall=0u;
+
+                    auto gaussianConvolve=[
+                        &](const GpuFloatBuffer& gaussianInput,
+                           double sigma){
+
+                    if(gaussianInput.bytes!=gn*8u)
+                        throw std::runtime_error(
+                            "Gaussian input size mismatch");
+
+                    if(sigma<4.3)
+                        throw std::runtime_error(
+                            "Spatial Gaussian branch not implemented");
+
+                    auto gaussianOutput=
+                        allocateCsf(unsigned(gn*8u));
+
+                    auto gaussianSpectrum =
+                        allocateCsf(
+                            static_cast<unsigned>(spectrumBytes));
+
+                    ResidentGaussianFFT64 gaussianFFT(
+                        d,p,
+                        *(*gpu->queue()),
+                        *(*gpu->cmdPool()),
+                        *gaussianSpectrum.buffer,
+                        spectrumBytes,gw,gh);
+
+                    const unsigned gaussianStart =
+                        residentCsfDispatches;
+
+                    uint64_t sigmaBits=0;
+                    std::memcpy(
+                        &sigmaBits,&sigma,sizeof(sigmaBits));
+
+                    auto gaussianBarrier =
+                        [&](vk::CommandBuffer cmd){
+
+                        vk::MemoryBarrier barrier{
+                            .srcAccessMask =
+                                vk::AccessFlagBits::eMemoryWrite,
+                            .dstAccessMask =
+                                vk::AccessFlagBits::eMemoryRead |
+                                vk::AccessFlagBits::eMemoryWrite
+                        };
+
+                        cmd.pipelineBarrier(
+                            vk::PipelineStageFlagBits::eAllCommands,
+                            vk::PipelineStageFlagBits::eAllCommands,
+                            {},{barrier},{},{});
+                    };
+
+                    auto gaussianJob =
+                        [&](unsigned mode,uint64_t count){
+
+                        const uint64_t groups=(count+63u)/64u;
+
+                        const unsigned gx =
+                            static_cast<unsigned>(
+                                std::min<uint64_t>(
+                                    groups,
+                                    limits.maxComputeWorkGroupCount[0]));
+
+                        if(!gx)
+                            throw std::runtime_error(
+                                "Invalid Gaussian dispatch X");
+
+                        const uint64_t gy64 =
+                            (groups+gx-1u)/gx;
+
+                        if(gy64>limits.maxComputeWorkGroupCount[1])
+                            throw std::runtime_error(
+                                "Invalid Gaussian dispatch Y");
+
+                        return std::make_unique<CSFDispatchSingle>(
+                            d,p,runtime,
+                            CSFKernelSingle::GaussianFFT,
+                            std::vector<FFTBufferRegion>{
+                                csfRegion(gaussianInput),
+                                csfRegion(gaussianSpectrum),
+                                csfRegion(gaussianOutput)
+                            },
+                            std::vector<uint32_t>{
+                                gw,gh,mode,
+                                static_cast<uint32_t>(sigmaBits),
+                                static_cast<uint32_t>(sigmaBits>>32)
+                            },
+                            gx,
+                            static_cast<unsigned>(gy64),
+                            gpu->float64Enabled);
+                    };
+
+                    auto padJob=gaussianJob(0u,gn*4u);
+                    auto weightJob=gaussianJob(1u,gn*4u);
+                    auto cropJob=gaussianJob(2u,gn);
+
+                    gpu->cmdBuf()->reset();
+
+                    gpu->cmdBuf()->begin(
+                        vk::CommandBufferBeginInfo{
+                            .flags=
+                                vk::CommandBufferUsageFlagBits::
+                                    eOneTimeSubmit});
+
+                    vk::CommandBuffer gaussianCmd =
+                        *gpu->cmdBuf();
+
+                    gaussianBarrier(gaussianCmd);
+
+                    padJob->record(gaussianCmd);
+                    gaussianBarrier(gaussianCmd);
+
+                    gaussianFFT.recordForward(gaussianCmd);
+                    gaussianBarrier(gaussianCmd);
+
+                    weightJob->record(gaussianCmd);
+                    gaussianBarrier(gaussianCmd);
+
+                    gaussianFFT.recordInverse(gaussianCmd);
+                    gaussianBarrier(gaussianCmd);
+
+                    cropJob->record(gaussianCmd);
+                    gaussianBarrier(gaussianCmd);
+
+                    gpu->cmdBuf()->end();
+
+                    vk::raii::Fence gaussianFence(
+                        d,vk::FenceCreateInfo{});
+
+                    gpu->queue()->submit(
+                        vk::SubmitInfo{
+                            .commandBufferCount=1,
+                            .pCommandBuffers=&gaussianCmd},
+                        gaussianFence);
+
+                    gpu->waitForFence(gaussianFence);
+                    gpu->cmdBuf()->reset();
+
+                    residentCsfDispatches+=3u;
+
+                    std::cout
+                        <<"GAUSSIAN_GPU_CONVOLUTION=COMPLETE"
+                        <<" WIDTH="<<gw
+                        <<" HEIGHT="<<gh
+                        <<" SIGMA="<<sigma
+                        <<" SPECTRUM_BYTES="<<spectrumBytes
+                        <<std::endl;
+                    const unsigned gaussianDispatches=
+                        residentCsfDispatches-gaussianStart;
+                    if(gaussianDispatches!=3u)
+                        throw std::runtime_error(
+                            "Unexpected Gaussian dispatch count");
+
+                    return gaussianOutput;
+                    };
+
+                    const unsigned gaussianReportStart=
+                        residentCsfDispatches;
+
+                    residentIntegratedSensitivityMap.emplace(
+                        gaussianConvolve(
+                            *residentSensitivityMap,
+                            integrationSigma));
+
+                    const auto& gaussianOutput=
+                        *residentIntegratedSensitivityMap;
+
+                    const unsigned gaussianDispatches=
+                        residentCsfDispatches-gaussianReportStart;
+
+                    const double sigma=integrationSigma;
+
+                    const unsigned probabilityStart=
+                        residentCsfDispatches;
+
+                    auto probabilityTransform=[
+                        &](const GpuFloatBuffer& input,
+                           unsigned mode){
+
+                        if(input.bytes!=gn*8u)
+                            throw std::runtime_error(
+                                "Probability input size mismatch");
+
+                        auto output=
+                            allocateCsf(unsigned(gn*8u));
+
+                        dispatchMaskLinear(
+                            CSFKernelSingle::Probability,
+                            {
+                                csfRegion(input),
+                                csfRegion(output)
+                            },
+                            {
+                                unsigned(gn),
+                                mode
+                            },
+                            unsigned(gn));
+
+                        return output;
+                    };
+
+                    auto exportVisibilityMap=[
+                        &](const GpuFloatBuffer& buffer,
+                           const char* filename){
+
+                        if(buffer.bytes!=gn*sizeof(double))
+                            throw std::runtime_error(
+                                "Visibility map byte mismatch");
+
+                        auto staging=allocateCsf(
+                            buffer.bytes,true);
+
+                        gpu->cmdBuf()->reset();
+
+                        gpu->cmdBuf()->begin(
+                            vk::CommandBufferBeginInfo{
+                                .flags=
+                                    vk::CommandBufferUsageFlagBits::
+                                    eOneTimeSubmit});
+
+                        vk::BufferMemoryBarrier ready{
+                            .srcAccessMask=
+                                vk::AccessFlagBits::eMemoryWrite,
+                            .dstAccessMask=
+                                vk::AccessFlagBits::eTransferRead,
+                            .srcQueueFamilyIndex=
+                                VK_QUEUE_FAMILY_IGNORED,
+                            .dstQueueFamilyIndex=
+                                VK_QUEUE_FAMILY_IGNORED,
+                            .buffer=*buffer.buffer,
+                            .offset=0,
+                            .size=buffer.bytes};
+
+                        gpu->cmdBuf()->pipelineBarrier(
+                            vk::PipelineStageFlagBits::eAllCommands,
+                            vk::PipelineStageFlagBits::eTransfer,
+                            {},{},{ready},{});
+
+                        gpu->cmdBuf()->copyBuffer(
+                            *buffer.buffer,
+                            *staging.buffer,
+                            vk::ArrayProxy<const vk::BufferCopy>{
+                                vk::BufferCopy{
+                                    0,0,buffer.bytes}});
+
+                        vk::MemoryBarrier hostReady{
+                            .srcAccessMask=
+                                vk::AccessFlagBits::eTransferWrite,
+                            .dstAccessMask=
+                                vk::AccessFlagBits::eHostRead};
+
+                        gpu->cmdBuf()->pipelineBarrier(
+                            vk::PipelineStageFlagBits::eTransfer,
+                            vk::PipelineStageFlagBits::eHost,
+                            {},{hostReady},{},{});
+
+                        gpu->cmdBuf()->end();
+
+                        vk::CommandBuffer cmd=
+                            *gpu->cmdBuf();
+
+                        vk::raii::Fence fence(
+                            d,vk::FenceCreateInfo{});
+
+                        gpu->queue()->submit(
+                            vk::SubmitInfo{
+                                .commandBufferCount=1,
+                                .pCommandBuffers=&cmd},
+                            fence);
+
+                        gpu->waitForFence(fence);
+
+                        std::ofstream file(
+                            out/filename,
+                            std::ios::binary);
+
+                        if(!file)
+                            throw std::runtime_error(
+                                "Cannot open visibility map output");
+
+                        void* ptr=
+                            staging.memory.mapMemory(
+                                0,buffer.bytes);
+
+                        file.write(
+                            static_cast<const char*>(ptr),
+                            std::streamsize(buffer.bytes));
+
+                        staging.memory.unmapMemory();
+
+                        file.close();
+
+                        gpu->cmdBuf()->reset();
+
+                        if(!file)
+                            throw std::runtime_error(
+                                "Visibility map export failed");
+                    };
+
+                    const char* probabilityDiagEnv =
+                        std::getenv("IQM_HDRVDP3_PROBABILITY_DIAG");
+
+                    // P = 1 - exp(log(0.5) * S)
+                    auto initialProbability=
+                        probabilityTransform(
+                            *residentSensitivityMap,0u);
+
+                    // L = log(1 - P + 1e-4)
+                    auto logProbability=
+                        probabilityTransform(
+                            initialProbability,1u);
+
+                    // Spatial probability summation
+                    auto integratedLogProbability=
+                        gaussianConvolve(
+                            logProbability,
+                            integrationSigma);
+
+                    // M3E57_PROBABILITY_DIAGNOSTICS: export controlled
+                    // visibility intermediates before any release.
+                    if(probabilityDiagEnv &&
+                       std::string(probabilityDiagEnv) == "1")
+                    {
+                        exportVisibilityMap(initialProbability,
+                            "diag_initial_probability.f64");
+                        exportVisibilityMap(logProbability,
+                            "diag_log_probability.f64");
+                        exportVisibilityMap(integratedLogProbability,
+                            "diag_integrated_log_probability.f64");
+                    }
+
+                    // P_map = 1 - exp(Gaussian(L))
+                    residentProbabilityMap.emplace(
+                        probabilityTransform(
+                            integratedLogProbability,2u));
+
+                    initialProbability = GpuFloatBuffer{};
+                    logProbability = GpuFloatBuffer{};
+                    integratedLogProbability = GpuFloatBuffer{};
+
+                    const double robustSigma=
+                        0.25*ppd;
+
+                    // Robust detection probability map
+                    residentRobustProbabilityMap.emplace(
+                        gaussianConvolve(
+                            *residentProbabilityMap,
+                            robustSigma));
+                    writeMemoryReport("after_probability_release");
+
+                    // Robust detection sensitivity map
+                    residentRobustSensitivityMap.emplace(
+                        gaussianConvolve(
+                            *residentSensitivityMap,
+                            robustSigma));
+
+                    const unsigned probabilityDispatches=
+                        residentCsfDispatches-probabilityStart;
+
+                    if(probabilityDispatches!=12u)
+                        throw std::runtime_error(
+                            "Unexpected probability dispatch count");
+
+                    const unsigned maximumStart=
+                        residentCsfDispatches;
+
+                    auto reduceMaximum=[
+                        &](const GpuFloatBuffer& input){
+
+                        if(input.bytes!=gn*8u || gn==0u)
+                            throw std::runtime_error(
+                                "Maximum reduction input mismatch");
+
+                        const GpuFloatBuffer* source=&input;
+
+                        std::optional<GpuFloatBuffer> current;
+
+                        unsigned count=unsigned(gn);
+
+                        while(count>1u)
+                        {
+                            const unsigned groups=
+                                (count+511u)/512u;
+
+                            auto next=allocateCsf(
+                                groups*8u,groups==1u);
+
+                            // dispatchMaskLinear uses 64 lanes
+                            // for calculating workgroup count.
+                            // Each reduction group processes 512 values.
+                            dispatchMaskLinear(
+                                CSFKernelSingle::MaxReduce,
+                                {
+                                    csfRegion(*source),
+                                    csfRegion(next)
+                                },
+                                {count},
+                                groups*64u);
+
+                            current.emplace(std::move(next));
+
+                            source=&*current;
+                            count=groups;
+                        }
+
+                        if(!current || current->bytes!=8u)
+                            throw std::runtime_error(
+                                "Maximum reduction result mismatch");
+
+                        return std::move(*current);
+                    };
+
+                    auto pDetBuffer=reduceMaximum(
+                        *residentRobustProbabilityMap);
+
+                    auto cMaxBuffer=reduceMaximum(
+                        *residentRobustSensitivityMap);
+
+                    auto sMaxBuffer=reduceMaximum(
+                        *residentIntegratedSensitivityMap);
+
+                    const unsigned maximumDispatches=
+                        residentCsfDispatches-maximumStart;
+
+                    if(gn==8294400u &&
+                       maximumDispatches!=9u)
+                        throw std::runtime_error(
+                            "Unexpected maximum dispatch count");
+
+                    auto readFinalScalar=[
+                        &](GpuFloatBuffer& buffer){
+
+                        double value=0.0;
+
+                        void* ptr=buffer.memory.mapMemory(0,8);
+
+                        std::memcpy(&value,ptr,8);
+
+                        buffer.memory.unmapMemory();
+
+                        if(!std::isfinite(value))
+                            throw std::runtime_error(
+                                "Non-finite visibility score");
+
+                        return value;
+                    };
+
+                    const double pDet=
+                        readFinalScalar(pDetBuffer);
+
+                    const double cMax=
+                        readFinalScalar(cMaxBuffer);
+
+                    const double sMax=
+                        readFinalScalar(sMaxBuffer);
+
+                    std::ofstream visibilityScores(
+                        out/"visibility_scores.txt");
+
+                    visibilityScores.precision(17);
+
+                    visibilityScores
+                        <<"task="<<task<<"\n"
+                        <<"P_det="<<pDet<<'\n'
+                        <<"C_max="<<cMax<<'\n'
+                        <<"S_max="<<sMax<<'\n'
+                        <<"maximum_dispatches="
+                        <<maximumDispatches<<'\n'
+                        <<"scalar_readbacks=3\n"
+                        <<"scalar_readback_bytes=24\n"
+                        <<"intermediate_map_readbacks=0\n"
+                        <<"cpu_maximum_reductions=0\n"
+                        <<"numerical_parity_verified=0\n";
+
+                    if(!visibilityScores)
+                        throw std::runtime_error(
+                            "Visibility score export failed");
+
+                    auto exportScalarF64=[&](const char* filename,double value){
+                        std::ofstream f(out/filename,std::ios::binary);
+                        if(!f) throw std::runtime_error(std::string("Cannot open scalar output: ")+filename);
+                        f.write(reinterpret_cast<const char*>(&value),sizeof(double));
+                        if(!f) throw std::runtime_error(std::string("Cannot write scalar output: ")+filename);
+                    };
+                    exportScalarF64("P_det.f64",pDet);
+                    exportScalarF64("C_max.f64",cMax);
+                    exportScalarF64("S_max.f64",sMax);
+
+                    log<<"resident_visibility_scores=complete\n"
+                       <<"P_det="<<pDet<<'\n'
+                       <<"C_max="<<cMax<<'\n'
+                       <<"S_max="<<sMax<<'\n'
+                       <<std::flush;
+
+                    exportVisibilityMap(
+                        *residentProbabilityMap,
+                        "P_map.f64");
+
+                    exportVisibilityMap(
+                        *residentSensitivityMap,
+                        "C_map.f64");
+
+                    std::ofstream mapMetadata(
+                        out/"visibility_maps.txt");
+
+                    mapMetadata
+                        <<"task="<<task<<"\n"
+                        <<"width="<<gw<<'\n'
+                        <<"height="<<gh<<'\n'
+                        <<"precision=Float64\n"
+                        <<"layout=row-major\n"
+                        <<"byte_order=little-endian\n"
+                        <<"P_map=P_map.f64\n"
+                        <<"C_map=C_map.f64\n"
+                        <<"values_per_map="<<gn<<'\n'
+                        <<"bytes_per_map="<<gn*8u<<'\n'
+                        <<"final_map_readbacks=2\n"
+                        <<"final_map_readback_bytes="<<gn*16u<<'\n'
+                        <<"intermediate_map_readbacks=0\n"
+                        <<"cpu_map_computation=0\n"
+                        <<"numerical_parity_verified=0\n";
+
+                    if(!mapMetadata)
+                        throw std::runtime_error(
+                            "Visibility metadata export failed");
+
+                    const uint64_t probabilityMapBytes = residentProbabilityMap ? residentProbabilityMap->bytes : 0ull;
+                    log<<"resident_visibility_maps=complete\n"
+                       <<std::flush;
+                    // Memory safety: robust/probability maps no longer needed after export.
+                    residentRobustProbabilityMap.reset();
+                    residentRobustSensitivityMap.reset();
+                    residentProbabilityMap.reset();
+                    residentSensitivityMap.reset();
+                    writeMemoryReport("after_visibility_export_release");
+
+                    std::ofstream probabilityReport(
+                        out/"resident_probability.txt");
+
+                    probabilityReport
+                        <<"task="<<task<<"\n"
+                        <<"precision=FP64\n"
+                        <<"width="<<gw<<'\n'
+                        <<"height="<<gh<<'\n'
+                        <<"map_values="<<gn<<'\n'
+                        <<"map_bytes="
+                        <<probabilityMapBytes<<'\n'
+                        <<"integration_sigma="
+                        <<integrationSigma<<'\n'
+                        <<"robust_sigma="
+                        <<robustSigma<<'\n'
+                        <<"probability_transform_dispatches=3\n"
+                        <<"additional_gaussian_dispatches=9\n"
+                        <<"total_compute_dispatches="
+                        <<probabilityDispatches<<'\n'
+                        <<"additional_forward_fft_calls=3\n"
+                        <<"additional_inverse_fft_calls=3\n"
+                        <<"probability_map_resident=1\n"
+                        <<"robust_probability_map_resident=1\n"
+                        <<"robust_sensitivity_map_resident=1\n"
+                        <<"input_reuploads=0\n"
+                        <<"intermediate_readbacks=0\n"
+                        <<"cpu_fft_calls=0\n"
+                        <<"maximum_reduction_connected=1\n"
+                        <<"public_output_connected=1\n"
+                        <<"numerical_parity_verified=0\n";
+
+                    if(!probabilityReport)
+                        throw std::runtime_error(
+                            "Probability report failed");
+
+                    log<<"resident_probability=complete\n"
+                       <<std::flush;
+
+                    std::ofstream gaussianReport(
+                        out/"resident_gaussian_fft.txt");
+
+                    gaussianReport
+                        <<"task="<<task<<"\n"
+                        <<"precision=FP64\n"
+                        <<"width="<<gw<<'\n'
+                        <<"height="<<gh<<'\n'
+                        <<"fft_width="<<gw*2u<<'\n'
+                        <<"fft_height="<<gh*2u<<'\n'
+                        <<"sigma="<<sigma<<'\n'
+                        <<"spectrum_bytes="<<spectrumBytes<<'\n'
+                        <<"output_bytes="<<gaussianOutput.bytes<<'\n'
+                        <<"compute_dispatches="<<gaussianDispatches<<'\n'
+                        <<"forward_fft_calls=1\n"
+                        <<"inverse_fft_calls=1\n"
+                        <<"input_reuploads=0\n"
+                        <<"intermediate_readbacks=0\n"
+                        <<"cpu_fft_calls=0\n"
+                        <<"probability_connected=1\n"
+                        <<"numerical_parity_verified=0\n";
+
+                    if(!gaussianReport)
+                        throw std::runtime_error(
+                            "Gaussian report failed");
+
+                    log<<"resident_gaussian_fft=complete\n"
+                       <<std::flush;
+                }
+
+                std::ofstream visibilityReport(
+                    out/"resident_visibility_bands.txt");
+
+                visibilityReport
+                    <<"task="<<task<<"\n"
+                    <<"pyramid=SP0\n"
+                    <<"band_count="
+                    <<residentVisibilityBands.size()<<'\n'
+                    <<"band_values="
+                    <<visibilityValues<<'\n'
+                    <<"visibility_dispatches="
+                    <<residentCsfDispatches-visibilityStart<<'\n'
+                    <<"raw_input_reuploads=0\n"
+                    <<"visibility_band_readbacks=0\n"
+                    <<"reconstruction_connected=1\n"
+                    <<"numerical_parity_verified=0\n";
+
+                if(!visibilityReport)
+                    throw std::runtime_error(
+                        "Visibility report failed");
+
+                log<<"resident_visibility_bands="
+                   <<residentVisibilityBands.size()
+                   <<" complete\n"<<std::flush;
+            }
+
+            residentMaskingDispatches=
                residentCsfDispatches-dispatchStart;
 
            std::ofstream maskingReport(
@@ -2200,8 +4275,8 @@ if(!fftwReport)
                <<"mutual_input_reuploads=0\n"
                <<"csf_input_reuploads=0\n"
                <<"raw_difference_readbacks=0\n"
-               <<"quality_consumer_connected=0\n"
-               <<"full_gpu=0\n";
+               <<"quality_consumer_connected="<<residentPooling<<'\n'
+               <<"full_gpu="<<strictResidentExecution<<'\n';
 
            if(!maskingReport)
                throw std::runtime_error(
@@ -2511,8 +4586,8 @@ if(!fftwReport)
                    <<"comparison_mask_input_reuploads=0\n"
                    <<"pooling_input_readbacks=0\n"
                    <<"band_error_readbacks=0\n"
-                   <<"final_score_consumer_connected=0\n"
-                   <<"full_gpu=0\n";
+                   <<"final_score_consumer_connected="<<residentFinalScore<<'\n'
+                   <<"full_gpu="<<strictResidentExecution<<'\n';
 
                if(!poolingReport)
                    throw std::runtime_error(
@@ -2571,8 +4646,8 @@ if(!fftwReport)
                        <<"band_error_input_reuploads=0\n"
                        <<"band_error_input_readbacks=0\n"
                        <<"final_score_output_readbacks=0\n"
-                       <<"public_score_consumer_connected=0\n"
-                       <<"full_gpu=0\n";
+                       <<"public_score_consumer_connected="<<residentFinalScore<<'\n'
+                       <<"full_gpu="<<strictResidentExecution<<'\n';
 
                    if(!finalReport)
                        throw std::runtime_error(
@@ -2603,8 +4678,8 @@ if(!fftwReport)
                <<"resize_plan_uploads="
                <<residentCsfPlanUploads-uploadStart<<'\n'
                <<"resident_comparison_readbacks=0\n"
-               <<"pooling_consumer_connected=0\n"
-               <<"full_gpu=0\n";
+               <<"pooling_consumer_connected="<<residentPooling<<'\n'
+               <<"full_gpu="<<strictResidentExecution<<'\n';
 
            if(!report)
                throw std::runtime_error(
@@ -2626,7 +4701,7 @@ if(!fftwReport)
            <<"adaptation_reuploads=0\n"
            <<"frequency_reuploads=0\n"
            <<"csf_compute_integrated=1\n"
-           <<"full_gpu=0\n"
+           <<"full_gpu="<<strictResidentExecution<<'\n'
            <<"PASS=1\n";
 
        if(!csfLifetime)
@@ -2851,6 +4926,8 @@ if(!fftwReport)
           <<"cpu_image_decoding=1\n"
           <<"cpu_geometry_plan_preparation=1\n"
           <<"cpu_fixed_parameter_preparation=1\n"
+          <<"vulkan_validation_errors="<<gpu->validationErrorCount()<<'\n'
+          <<"vulkan_validation_warnings="<<gpu->validationWarningCount()<<'\n'
           <<"residual_metadata_readback_bytes=20\n"
           <<"final_score_readback_bytes=12\n"
           <<"sp0_host_readbacks="<<gpuSp0HostReadbacks<<'\n'
@@ -2874,19 +4951,29 @@ if(!fftwReport)
          <<"Q_JOD="<<values[2]<<'\n'
          <<"final_score_readbacks=1\n"
          <<"final_score_readback_bytes=12\n"
-         <<"band_error_readbacks=0\n"
-         <<"raw_difference_readbacks=0\n"
-         <<"cpu_quality_evaluator_calls=0\n"
-         <<"cpu_pooling=0\n"
+         <<"intermediate_final_score_readbacks=0\n"
          <<"cpu_final_score_mapping=0\n"
-         <<"public_score_consumer_connected=1\n"
-         <<"full_gpu=0\n";
+         <<"cpu_quality_evaluator_calls=0\n"
+         <<"full_gpu_resident_quality=1\n"
+         <<"full_gpu_acceptance_pending=1\n"
+         <<"official_reference_parity_verified=0\n"
+         <<"general_resolution_support_verified=0\n";
 
      report.flush();
 
      if(!report)
          throw std::runtime_error(
              "Resident final score consumer report failed");
+
+     auto exportScalarF64=[&](const char* filename,double value){
+         std::ofstream f(out/filename,std::ios::binary);
+         if(!f) throw std::runtime_error(std::string("Cannot open scalar output: ")+filename);
+         f.write(reinterpret_cast<const char*>(&value),sizeof(double));
+         if(!f) throw std::runtime_error(std::string("Cannot write scalar output: ")+filename);
+     };
+     // Export GPU-produced scalar values (float precision preserved as stored in GPU output).
+     exportScalarF64("Q.f64",static_cast<double>(values[1]));
+     exportScalarF64("Q_JOD.f64",static_cast<double>(values[2]));
 
      log<<"resident_public_score_complete\n"
         <<std::flush;
@@ -2905,9 +4992,10 @@ if(!fftwReport)
  if(residentMutual && !residentMasking && nextMask!=residentMasks.size()) throw std::runtime_error("Unused resident masks");
 #endif
  double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+ writeMemoryReport("final");
  std::ofstream f(out/"score.json");f.precision(17);f<<"{\"scope\":\"IQM public Single quality with explicit backend\",\"backend\":\""<<backendName<<"\",\"encoding\":\"pq-bt2020-rgb16\",\"width\":"<<w<<",\"height\":"<<h<<",\"ppd\":"<<ppd<<",\"gpu_matrix_dispatches\":"<<matrixDispatches<<",\"age\":24,\"display\":\"oled\",\"ambient_lux\":200,\"reflectivity\":0.005,\"peak\":2000,\"fftw_threads\":"<<(fft?3:0)<<",\"fftw_planner\":\""<<(fft?"estimate":"none")<<"\",\"elapsed_seconds\":"<<elapsed<<",\"Q_text\":\""<<result.scores.Q<<"\",\"Q_JOD_text\":\""<<result.scores.Q_JOD<<"\",\"Q_hex\":\""<<std::hex<<std::setw(8)<<std::setfill('0')<<std::bit_cast<uint32_t>(result.scores.Q)<<"\",\"Q_JOD_hex\":\""<<std::setw(8)<<std::bit_cast<uint32_t>(result.scores.Q_JOD)<<std::dec<<"\",\"base_frequency\":"<<result.base_frequency<<"}\n";
  if(!f)throw std::runtime_error("Score output failed");
-  std::ofstream stages(out/"gpu_stages.json");stages<<"{\"matrix_dispatches\":"<<matrixDispatches<<",\"comparison_dispatches\":"<<comparisonDispatches<<",\"mutual_dispatches\":"<<mutualDispatches<<",\"comparison_resize_calls\":"<<comparisonResizeCalls<<",\"comparison_resize_dispatches\":"<<comparisonResizeDispatches<<",\"adaptation_input_dispatches\":"<<adaptationInputDispatches<<",\"padding_dispatches\":"<<paddingDispatches<<",\"pq_display_dispatches\":"<<gpuPqDispatches<<",\"optical_dispatches\":"<<gpuOpticalDispatches<<",\"adaptation_dispatches\":"<<gpuAdaptDispatches<<",\"jnd_dispatches\":"<<gpuJndDispatches<<",\"sp0_dispatches\":"<<gpuSp0Dispatches<<",\"sp0_host_readbacks\":"<<gpuSp0HostReadbacks<<",\"resident_mutual\":"<<(residentMutual?"true":"false")<<",\"resident_mutual_dispatches\":"<<residentMutualDispatches<<",\"resident_mutual_input_uploads\":"<<residentMutualInputUploads<<",\"resident_mutual_output_readbacks\":"<<residentMutualOutputReadbacks<<",\"full_gpu_stage1\":"<<(fullGpu?"true":"false")<<",\"full_gpu\":false}";
+  std::ofstream stages(out/"gpu_stages.json");stages<<"{\"matrix_dispatches\":"<<matrixDispatches<<",\"comparison_dispatches\":"<<comparisonDispatches<<",\"mutual_dispatches\":"<<mutualDispatches<<",\"comparison_resize_calls\":"<<comparisonResizeCalls<<",\"comparison_resize_dispatches\":"<<comparisonResizeDispatches<<",\"adaptation_input_dispatches\":"<<adaptationInputDispatches<<",\"padding_dispatches\":"<<paddingDispatches<<",\"pq_display_dispatches\":"<<gpuPqDispatches<<",\"optical_dispatches\":"<<gpuOpticalDispatches<<",\"adaptation_dispatches\":"<<gpuAdaptDispatches<<",\"jnd_dispatches\":"<<gpuJndDispatches<<",\"sp0_dispatches\":"<<gpuSp0Dispatches<<",\"sp0_host_readbacks\":"<<gpuSp0HostReadbacks<<",\"resident_mutual\":"<<(residentMutual?"true":"false")<<",\"resident_mutual_dispatches\":"<<residentMutualDispatches<<",\"resident_mutual_input_uploads\":"<<residentMutualInputUploads<<",\"resident_mutual_output_readbacks\":"<<residentMutualOutputReadbacks<<",\"full_gpu_stage1\":"<<(fullGpu?"true":"false")<<",\"full_gpu\":"<<((strictResidentExecution && residentQualityNoFftw && residentFinalScore && fft==nullptr && gpuSp0HostReadbacks==0 && residentMutualOutputReadbacks==0 && !envEnabled("IQM_HDRVDP3_INPUT_RESIZE_VERIFY"))?"true":"false")<<"}";
  if(!stages)throw std::runtime_error("GPU stage report failed");
  std::cout<<std::setprecision(17)<<"Q="<<result.scores.Q<<" Q_JOD="<<result.scores.Q_JOD<<'\n';return 0;
 }catch(const std::exception&e){std::cerr<<"HDR-VDP-3 quality error: "<<e.what()<<'\n';return 1;}}

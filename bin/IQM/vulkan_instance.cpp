@@ -20,7 +20,9 @@ IQM::Bin::VulkanInstance::VulkanInstance(bool enableValidation,
         .apiVersion = VK_API_VERSION_1_2,
     };
 
-    auto layers = getLayers();
+    auto layers = enableValidation
+        ? getLayers()
+        : std::vector<const char*>{};
 
     std::vector<const char*> extensions = {
         VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
@@ -69,6 +71,12 @@ IQM::Bin::VulkanInstance::VulkanInstance(bool enableValidation,
     };
 
     this->instance = vk::raii::Instance{this->context, instanceCreateInfo};
+
+    std::cout << "Vulkan validation requested: "
+              << (enableValidation ? "ON" : "OFF")
+              << std::endl;
+    std::cout << "Vulkan explicitly enabled validation layers: "
+              << layers.size() << std::endl;
 
     this->syncValidationEnabled = enableSyncValidation;
     this->initDebugMessenger(enableValidation);
@@ -256,13 +264,18 @@ void IQM::Bin::VulkanInstance::initDebugMessenger(bool enableValidation) {
     auto debugCallback = [](vk::DebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
                             vk::DebugUtilsMessageTypeFlagsEXT messageType,
                             const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
-                            void* /*pUserData*/) -> vk::Bool32 {
+                            void* pUserData) -> vk::Bool32 {
+        auto* inst = static_cast<VulkanInstance*>(pUserData);
         std::string severityStr;
         if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eVerbose) severityStr = "VERBOSE";
         else if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo) severityStr = "INFO";
-        else if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) severityStr = "WARNING";
-        else if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) severityStr = "ERROR";
-        else severityStr = "UNKNOWN";
+        else if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning) {
+            severityStr = "WARNING";
+            if (inst) ++inst->validationWarnings;
+        } else if (messageSeverity & vk::DebugUtilsMessageSeverityFlagBitsEXT::eError) {
+            severityStr = "ERROR";
+            if (inst) ++inst->validationErrors;
+        } else severityStr = "UNKNOWN";
 
         std::string typeStr;
         if (messageType & vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral) typeStr = "GENERAL";
@@ -279,7 +292,7 @@ void IQM::Bin::VulkanInstance::initDebugMessenger(bool enableValidation) {
         .messageSeverity = vk::DebugUtilsMessageSeverityFlagBitsEXT::eVerbose | vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo | vk::DebugUtilsMessageSeverityFlagBitsEXT::eWarning | vk::DebugUtilsMessageSeverityFlagBitsEXT::eError,
         .messageType = vk::DebugUtilsMessageTypeFlagBitsEXT::eGeneral | vk::DebugUtilsMessageTypeFlagBitsEXT::eValidation | vk::DebugUtilsMessageTypeFlagBitsEXT::ePerformance | vk::DebugUtilsMessageTypeFlagBitsEXT::eDeviceAddressBinding,
         .pfnUserCallback = debugCallback,
-        .pUserData = nullptr,
+        .pUserData = this,
     };
 
     this->debugMessenger = this->instance.createDebugUtilsMessengerEXT(createInfo);

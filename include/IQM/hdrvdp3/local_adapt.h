@@ -70,7 +70,7 @@ struct LocalAdaptFFTInput {
     const vk::raii::Queue* queue;
     const vk::raii::ImageView* ivInput;       // 64x64 R32_SFLOAT
     const vk::raii::ImageView* ivOutput;      // 64x64 R32_SFLOAT
-    float ppd;
+    double ppd;
     FFTFilterMode mode = FFTFilterMode::LocalAdaptation;
     bool columnFirst = false; // Align forward/inverse logical column traversal.
     bool useTwiddleLUT = false; // Numerical experiment: precomputed roots of unity.

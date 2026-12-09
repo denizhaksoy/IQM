@@ -37,6 +37,7 @@ add_library(IQM-HDRVDP3 STATIC
     sp0_resident_gpu.cpp
     mutual_mask_resident_gpu.cpp
     residual_single_gpu.cpp
+    gaussian_fft_gpu.cpp
     csf_single_gpu.cpp
     general_quality_single.cpp
     general_single_pathway.cpp
@@ -65,7 +66,7 @@ find_package(Vulkan REQUIRED)
 
 target_include_directories(IQM-HDRVDP3
         PRIVATE "../../include"
-        PRIVATE "../../shaders_out"
+
         PRIVATE "../../bin/shared"
         PRIVATE "../../bin/IQM"
         PRIVATE "../../lib/VkFFT/vkFFT"
@@ -83,3 +84,135 @@ else()
     target_compile_options(IQM-HDRVDP3 PRIVATE -Wall -Wextra)
 endif()
 target_link_libraries(IQM-HDRVDP3 PUBLIC Vulkan::Vulkan IQM::LibBase glslang SPIRV)
+
+# HDR-VDP-3 dynamic resident FFT shader candidates
+find_program(HDRVDP3_DYNAMIC_GLSLANG
+    NAMES glslangValidator
+    HINTS "$ENV{VULKAN_SDK}/Bin"
+    REQUIRED
+)
+
+set(HDRVDP3_DYNAMIC_SHADER_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../shaders/hdrvdp3/resident_dynamic"
+)
+
+set(HDRVDP3_DYNAMIC_OUTPUT_DIR
+    "${CMAKE_BINARY_DIR}/runtime/resident_dynamic"
+)
+
+file(GLOB HDRVDP3_DYNAMIC_SOURCES CONFIGURE_DEPENDS
+    "${HDRVDP3_DYNAMIC_SHADER_DIR}/*.comp"
+)
+
+set(HDRVDP3_DYNAMIC_OUTPUTS)
+
+foreach(shader IN LISTS HDRVDP3_DYNAMIC_SOURCES)
+    get_filename_component(name "${shader}" NAME_WE)
+    set(output "${HDRVDP3_DYNAMIC_OUTPUT_DIR}/${name}.spv")
+
+    add_custom_command(
+        OUTPUT "${output}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${HDRVDP3_DYNAMIC_OUTPUT_DIR}"
+        COMMAND "${HDRVDP3_DYNAMIC_GLSLANG}"
+            -V --target-env vulkan1.2
+            -S comp "${shader}" -o "${output}"
+        DEPENDS "${shader}"
+        VERBATIM
+    )
+
+    list(APPEND HDRVDP3_DYNAMIC_OUTPUTS "${output}")
+endforeach()
+
+add_custom_target(hdrvdp3-resident-dynamic-shaders
+    DEPENDS ${HDRVDP3_DYNAMIC_OUTPUTS}
+)
+
+add_dependencies(IQM-HDRVDP3
+    hdrvdp3-resident-dynamic-shaders
+)
+
+
+# HDR-VDP-3 reproducible embedded shader headers.
+find_package(Vulkan REQUIRED COMPONENTS glslc)
+
+set(HDRVDP3_EMBEDDED_SOURCE_DIR
+    "${PROJECT_SOURCE_DIR}/shaders/hdrvdp3")
+
+set(HDRVDP3_EMBEDDED_OUTPUT_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+set(HDRVDP3_EMBEDDED_HEADERS)
+
+function(hdrvdp3_generate_embedded_header source_name output_name)
+    set(source
+        "${HDRVDP3_EMBEDDED_SOURCE_DIR}/${source_name}.glsl")
+
+    set(output
+        "${HDRVDP3_EMBEDDED_OUTPUT_DIR}/hdrvdp3/${output_name}.inc")
+
+    add_custom_command(
+        OUTPUT "${output}"
+
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${HDRVDP3_EMBEDDED_OUTPUT_DIR}/hdrvdp3"
+
+        COMMAND "${Vulkan_GLSLC_EXECUTABLE}"
+            ${ARGN}
+            "${source}"
+            -o "${output}"
+            -mfmt=c
+            --target-env=vulkan1.2
+
+        DEPENDS
+            "${source}"
+            "${HDRVDP3_EMBEDDED_SOURCE_DIR}/hdrvdp3_shared.glsl"
+
+        COMMENT "Generating HDR-VDP-3 embedded header ${output_name}"
+
+        VERBATIM
+    )
+
+    set(HDRVDP3_EMBEDDED_HEADERS
+        ${HDRVDP3_EMBEDDED_HEADERS}
+        "${output}"
+        PARENT_SCOPE)
+endfunction()
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_corrdn
+    hdrvdp3_corrdn)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_corrdn
+    hdrvdp3_corrdn_native_tail
+    -DIQM_CORRDN_NON_FMA)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_local_adapt_logclamp
+    hdrvdp3_local_adapt_logclamp)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_local_adapt_pad
+    hdrvdp3_local_adapt_pad)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_local_adapt_gaussian_h
+    hdrvdp3_local_adapt_gaussian_h)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_local_adapt_gaussian_v
+    hdrvdp3_local_adapt_gaussian_v)
+
+hdrvdp3_generate_embedded_header(
+    hdrvdp3_local_adapt_crop_exp
+    hdrvdp3_local_adapt_crop_exp)
+
+add_custom_target(hdrvdp3-embedded-shaders
+    DEPENDS ${HDRVDP3_EMBEDDED_HEADERS})
+
+add_dependencies(IQM-HDRVDP3
+    hdrvdp3-embedded-shaders)
+
+target_include_directories(IQM-HDRVDP3
+    BEFORE PRIVATE "${HDRVDP3_EMBEDDED_OUTPUT_DIR}")

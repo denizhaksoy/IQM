@@ -10,7 +10,7 @@ struct GpuFloatBuffer;
 // Implements filter_optical_rgb_single semantics: symmetric post-pad, generate_mtf_filter, C2C FFT,
 // 1/N normalization (VkFFT normalize=1), crop top-left, clamp [1e-5,1e10].
 GpuFloatBuffer filter_optical_rgb_single_gpu(const IQM::VulkanInstance& instance,
-    vk::Buffer inputRgb, unsigned width, unsigned height, float ppd);
+    vk::Buffer inputRgb, unsigned width, unsigned height, double ppd);
 // Resident 4K Optical MTF path; static MTF coefficients are prepared on the host.
 // Input/output remain device-local planar RGB float buffers.
 GpuFloatBuffer filter_optical_rgb_resident_gpu(const IQM::VulkanInstance& instance,
@@ -18,5 +18,5 @@ GpuFloatBuffer filter_optical_rgb_resident_gpu(const IQM::VulkanInstance& instan
     const std::filesystem::path& runtime);
 // Readback helper for bounded parity tests only.
 std::vector<float> filter_optical_rgb_single_gpu_readback(const IQM::VulkanInstance& instance,
-    vk::Buffer inputRgb, unsigned width, unsigned height, float ppd);
+    vk::Buffer inputRgb, unsigned width, unsigned height, double ppd);
 }
