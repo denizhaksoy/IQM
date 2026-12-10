@@ -308,3 +308,15 @@ target_link_libraries(IQM-csf-test
     IQM::HDRVDP3
 )
 
+# IQM_LPIPS_MODEL_DEPLOYMENT
+if(LPIPS AND TARGET IQM)
+    add_custom_command(
+        TARGET IQM POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${PROJECT_SOURCE_DIR}/lpips.dat"
+            "$<TARGET_FILE_DIR:IQM>/lpips.dat"
+        COMMENT "Deploying LPIPS model"
+        VERBATIM
+    )
+endif()
+
