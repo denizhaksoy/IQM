@@ -1,6 +1,19 @@
 cmake_minimum_required(VERSION 3.29)
 project(IQM LANGUAGES CXX)
 
+option(IQM_HDRVDP12_CLI_ONLY "Build native IQM HDR-VDP-1/2 CLI only" OFF)
+if(IQM_HDRVDP12_CLI_ONLY)
+    include(cmake/HDRVDP12Resident.cmake)
+    include(cmake/HDRVDP12CLI.cmake)
+    return()
+endif()
+
+option(IQM_HDRVDP12_RESIDENT_ONLY "Build HDR-VDP-1/2 resident component and numerical test only" OFF)
+if(IQM_HDRVDP12_RESIDENT_ONLY)
+    include(cmake/HDRVDP12Resident.cmake)
+    return()
+endif()
+
 option(IQM_HDRVDP3_DELIVERY_ONLY "Build main IQM with the scope-frozen live-hybrid profile only" OFF)
 if(IQM_HDRVDP3_DELIVERY_ONLY)
     include(cmake/HDRVDP3Delivery.cmake)
@@ -301,4 +314,11 @@ add_custom_target(hdrvdp3-resident-math-shaders
 
 
     add_dependencies(IQM hdrvdp3-resident-math-shaders)
+endif()
+
+# HDR-VDP-1/2 resident component (not yet a complete metric CLI)
+option(IQM_HDRVDP12_RESIDENT "Build HDR-VDP-1/2 resident component" ON)
+if(IQM_HDRVDP12_RESIDENT)
+    include(cmake/HDRVDP12Resident.cmake)
+    include(cmake/HDRVDP12CLI.cmake)
 endif()

@@ -1,0 +1,38 @@
+[
+  {
+    "case": "identical",
+    "pass_bitwise": true,
+    "seconds": 3.515,
+    "final_sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31"
+  },
+  {
+    "case": "noise",
+    "pass_bitwise": true,
+    "seconds": 2.922,
+    "final_sha256": "a4c8955ae2df9368f5a74cc2dafdb144a5ddb1394bdf4a743654d3a3b524651d"
+  },
+  {
+    "case": "blur",
+    "pass_bitwise": true,
+    "seconds": 2.36,
+    "final_sha256": "ce55b6e447fb96dd0e937c10d04e6616765529a1cdbf98a4a279c5d0315dac62"
+  },
+  {
+    "case": "hdr",
+    "pass_bitwise": true,
+    "seconds": 2.359,
+    "final_sha256": "70085d2a1d259ad0e534b259ea88ec07ecf9025a87dad2405c87f1d6ede01afa"
+  },
+  {
+    "case": "local",
+    "pass_bitwise": true,
+    "seconds": 2.375,
+    "final_sha256": "baf360ff184478708a784f4c6afb34c538c24982460b7c6497a0790d9cef299c"
+  },
+  {
+    "case": "non_square",
+    "pass_bitwise": true,
+    "seconds": 3.093,
+    "final_sha256": "5c90a0f4f441028adef38f1d27861ecb4fa98d4e846b6c682917d32604e5ace1"
+  }
+]

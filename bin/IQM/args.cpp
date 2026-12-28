@@ -18,6 +18,12 @@ IQM::Bin::Args::Args(const unsigned argc, const char *argv[]) {
     unsigned i = 1;
     while (i < argc)  {
         const std::string key(argv[i]);
+        if(key.rfind("--hdrvdp12-",0)==0) {
+            if(i+1>=argc||!argv[i+1][0]||std::string(argv[i+1]).rfind("--",0)==0)
+                throw std::runtime_error("Missing value for "+key);
+            if(!options.emplace(key,argv[i+1]).second)throw std::runtime_error("Duplicate option: "+key);
+            i+=2;continue;
+        }
         if(key.rfind("--hdrvdp3-",0)==0) {
             if(key!="--hdrvdp3-profile"&&key!="--hdrvdp3-fftw"&&key!="--hdrvdp3-runtime"&&key!="--hdrvdp3-spectral-data"&&key!="--hdrvdp3-export"&&key!="--hdrvdp3-ppd"&&key!="--hdrvdp3-age"&&key!="--hdrvdp3-encoding"&&key!="--hdrvdp3-display"&&key!="--hdrvdp3-device"&&key!="--hdrvdp3-cpu-sp0")
                 throw std::runtime_error("Unknown HDRVDP3 option: "+key);
@@ -67,6 +73,10 @@ IQM::Bin::Args::Args(const unsigned argc, const char *argv[]) {
                 this->method = Method::PSNR;
             } else if (strcmp(argv[i + 1], "LPIPS") == 0) {
                 this->method = Method::LPIPS;
+            } else if (strcmp(argv[i + 1], "HDRVDP1") == 0) {
+                this->method = Method::HDRVDP1;
+            } else if (strcmp(argv[i + 1], "HDRVDP2") == 0) {
+                this->method = Method::HDRVDP2;
             } else if (strcmp(argv[i + 1], "HDRVDP3") == 0) {
                 this->method = Method::HDRVDP3;
             } else if (strcmp(argv[i + 1], "LOCAL_ADAPT") == 0) {
@@ -141,6 +151,9 @@ IQM::Bin::Args::Args(const unsigned argc, const char *argv[]) {
     if (!parsedMethod) {
         throw std::runtime_error("missing method");
     }
+    for(const auto& [key,value]:options)
+        if(key.rfind("--hdrvdp12-",0)==0&&method!=Method::HDRVDP1&&method!=Method::HDRVDP2)
+            throw std::runtime_error("HDRVDP12 options require HDRVDP1 or HDRVDP2");
     if(hdrvdp3Quality&&method!=Method::HDRVDP3)throw std::runtime_error("HDRVDP3 options require --method HDRVDP3");
     if(method==Method::HDRVDP3&&(parsedInput||parsedReference||hdrvdp3Quality)) {
         if(!parsedInput||!parsedReference||inputPath.empty()||refPath.empty())throw std::runtime_error("HDRVDP3 luminance input requires both --input and --ref PFM files");

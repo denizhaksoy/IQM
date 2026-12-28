@@ -1,0 +1,8 @@
+{
+  "base_commit": "539be29f30ef40384f3ccd24d7884166f82cbef8",
+  "patch_sha256": "5b72038339a4b24a05cd8ebbbccce3f3a48435db7f3dea5f651bd4abfb751d72",
+  "patched_lf_sha256": {
+    "vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h": "56edfad8b9d99b5355676d485f70d1bd4740658dc50c74480b89c04ed33e1fca",
+    "vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_Plans/vkFFT_Plan_FFT.h": "c3948a8d7d35cf87bfc55c8229ab19e1983303a7dadd8a58b8e07deeecaf1f44"
+  }
+}

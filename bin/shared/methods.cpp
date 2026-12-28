@@ -25,6 +25,10 @@ namespace IQM {
                 return "LPIPS";
             case Method::HDRVDP3:
                 return "HDRVDP3";
+            case Method::HDRVDP1:
+                return "HDRVDP1";
+            case Method::HDRVDP2:
+                return "HDRVDP2";
             case Method::LOCAL_ADAPT:
                 return "LOCAL_ADAPT";
             default:
