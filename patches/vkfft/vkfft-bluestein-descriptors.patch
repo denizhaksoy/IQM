@@ -1,0 +1,41 @@
+diff --git a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
+index 7f0500f..e4eabc1 100644
+--- a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
++++ b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
+@@ -2184,6 +2184,23 @@ static inline VkFFTResult initializeVkFFT(VkFFTApplication* app, VkFFTConfigurat
+ 		}
+ 	}
+ 
++	// Phase vectors now exist; refresh deferred descriptors on first append.
++	for (pfUINT i = 0; i < app->configuration.FFTdim; i++) {
++		if (!app->useBluesteinFFT[i]) continue;
++		if (!app->configuration.makeInversePlanOnly) {
++			for (pfUINT j = 0; j < app->localFFTPlan->numAxisUploads[i]; j++) {
++				app->localFFTPlan->axes[i][j].specializationConstants.performBufferSetUpdate = 1;
++				if (j > 0) app->localFFTPlan->inverseBluesteinAxes[i][j].specializationConstants.performBufferSetUpdate = 1;
++			}
++		}
++		if (!app->configuration.makeForwardPlanOnly) {
++			for (pfUINT j = 0; j < app->localFFTPlan_inverse->numAxisUploads[i]; j++) {
++				app->localFFTPlan_inverse->axes[i][j].specializationConstants.performBufferSetUpdate = 1;
++				if (j > 0) app->localFFTPlan_inverse->inverseBluesteinAxes[i][j].specializationConstants.performBufferSetUpdate = 1;
++			}
++		}
++	}
++
+ 	if (inputLaunchConfiguration.saveApplicationToString != 0) {
+ 		pfUINT totalBinarySize = 5 * sizeof(pfUINT);
+ 		if (!app->configuration.makeForwardPlanOnly) {
+diff --git a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_Plans/vkFFT_Plan_FFT.h b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_Plans/vkFFT_Plan_FFT.h
+index cc2fb28..875220a 100644
+--- a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_Plans/vkFFT_Plan_FFT.h
++++ b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_Plans/vkFFT_Plan_FFT.h
+@@ -500,6 +500,8 @@ static inline VkFFTResult VkFFTPlanAxis(VkFFTApplication* app, VkFFTPlan* FFTPla
+ 		deleteVkFFT(app);
+ 		return resFFT;
+ 	}
++	// Defer Bluestein descriptors until phase vectors have been allocated.
++	if (app->useBluesteinFFT[axis_id]) axis->specializationConstants.performBufferSetUpdate = 0;
+ 	resFFT = VkFFTUpdateBufferSet(app, FFTPlan, axis, axis_id, axis_upload_id, inverse);
+ 	if (resFFT != VKFFT_SUCCESS) {
+ 		deleteVkFFT(app);

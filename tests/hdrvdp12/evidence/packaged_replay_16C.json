@@ -1,0 +1,56 @@
+[
+  {
+    "case": "blackwell_01",
+    "pass_bitwise": true,
+    "seconds": 3.766,
+    "final_sha256": "bfc408eebafbf4cf26bd042bea16dd3404d32bb21ef68e2ede8844ed141fac39"
+  },
+  {
+    "case": "foley_01",
+    "pass_bitwise": true,
+    "seconds": 1.281,
+    "final_sha256": "e71ff4e87bf77336eeb7e15cb3dd1135e3f6c59dd44e1c55ceb8bd4603d71120"
+  },
+  {
+    "case": "modelfest_01",
+    "pass_bitwise": true,
+    "seconds": 1.375,
+    "final_sha256": "09033e563f50713e7eab214c9a8fa1baadcec7c8621d000be51425a15a2a5906"
+  },
+  {
+    "case": "nachmias_01",
+    "pass_bitwise": true,
+    "seconds": 1.359,
+    "final_sha256": "890514f43a5e6bf22f5e7d165b0731813e98380f1af5bfcae0f9b23aaf869b67"
+  },
+  {
+    "case": "rovamo_01",
+    "pass_bitwise": true,
+    "seconds": 0.984,
+    "final_sha256": "36ba4cccf867778a6db8ebc7154429defc591ff42aa1d31757b0cb60924a02f4"
+  },
+  {
+    "case": "color_glare_01",
+    "pass_bitwise": true,
+    "seconds": 1.672,
+    "final_sha256": "6d509b5ef1dbf021993a6ec73720d3d5e3fe4f694069624632effa3186d1a8c4"
+  },
+  {
+    "case": "complexfest_01",
+    "pass_bitwise": true,
+    "seconds": 2.734,
+    "final_sha256": "5cd8d6dfc642eb4d0c7e276e73ccd2e4da84c25dba0d1b2ac6251def47d70bd3"
+  },
+  {
+    "case": "csfflat_01",
+    "pass_bitwise": true,
+    "seconds": 3.078,
+    "final_sha256": "58d34fc44ac7743bbe59718580eaeef28291b8d3514dbfbe50ad02a5f642124a"
+  },
+  {
+    "case": "csfla_01",
+    "pass_bitwise": true,
+    "seconds": 3.296,
+    "final_sha256": "a699aa09d4d102272a9c721a0467ca8e564194bd398529aa401f9033ccb0e3ce"
+  }
+]

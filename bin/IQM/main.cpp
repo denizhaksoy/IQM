@@ -5,12 +5,20 @@
 
 #include <iostream>
 #include <chrono>
+#include <optional>
+#include <stdexcept>
 
+#ifndef IQM_HDRVDP12_CLI_ONLY
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+#endif
 
 #include "args.h"
+#ifdef IQM_HDRVDP12_CLI_METRIC
+#include "hdrvdp12_cli.h"
+#endif
+#ifndef IQM_HDRVDP12_CLI_ONLY
 #include "file_matcher.h"
 #include "vulkan_instance.h"
 
@@ -50,7 +58,17 @@
 #include "../shared/io.h"
 #include "hdrvdp3_live_quality.h"
 #endif
+#endif // IQM_HDRVDP12_CLI_ONLY legacy includes
 void printHelp() {
+#ifdef IQM_HDRVDP12_CLI_METRIC
+    std::cout<<"HDR-VDP-"<<IQM_HDRVDP12_CLI_METRIC<<" native resident CLI\n"
+      <<"--method HDRVDP"<<IQM_HDRVDP12_CLI_METRIC<<" --input TEST.pfm --ref REF.pfm --output NEW.bin\n"
+      <<"--hdrvdp12-profile "<<(IQM_HDRVDP12_CLI_METRIC==1?"experimental":"corrected")<<" --hdrvdp12-runtime DIR --hdrvdp12-model DIR\n"
+      <<"[--hdrvdp12-device NVIDIA] [--enable-validation]; little-endian unit-scale PFM.\n";
+#endif
+#ifdef IQM_HDRVDP12_CLI_ONLY
+    return;
+#endif
 #ifdef IQM_HDRVDP3_DELIVERY_ONLY
     std::cout<<"IQM HDR-VDP-3 HDR delivery\n"
       <<"--method HDRVDP3 --input TEST.png --ref REFERENCE.png\n"
@@ -138,6 +156,17 @@ int main(const int argc, const char **argv) {
         return 0;
     }
 
+    if(args->method==IQM::Method::HDRVDP1||args->method==IQM::Method::HDRVDP2) {
+#ifdef IQM_HDRVDP12_CLI_METRIC
+        try{return IQM::Bin::run_hdrvdp12_cli(*args);}
+        catch(const std::exception& e){std::cerr<<e.what()<<'\n';return -1;}
+#else
+        std::cerr<<"HDRVDP1/2 is not compiled\n";return -1;
+#endif
+    }
+#ifdef IQM_HDRVDP12_CLI_ONLY
+    std::cerr<<"This build contains only the HDRVDP1/2 CLI\n";return -1;
+#else
     if (args->verbose) {
         std::cout << "Selected method: " << IQM::method_name(args->method) << std::endl;
     }
@@ -241,4 +270,5 @@ int main(const int argc, const char **argv) {
 
     return 0;
 #endif
+#endif // IQM_HDRVDP12_CLI_ONLY legacy dispatch
 }

@@ -1,0 +1,65 @@
+{
+  "lo0": {
+    "shape": [
+      9,
+      9
+    ],
+    "sha256": "4485c36a43ecac803b78b4c59b223ce33a3344bab789410e23d1f740e5266c95"
+  },
+  "hi0": {
+    "shape": [
+      15,
+      15
+    ],
+    "sha256": "a327fd666f627098cb7a86baa720e4e7afa13c748c201d3321fccbde77551651"
+  },
+  "lo": {
+    "shape": [
+      17,
+      17
+    ],
+    "sha256": "27e8f02ec32c4ffc6d9a21c819182c6b31f8414e7e8531331cad55de2ecad14f"
+  },
+  "b0": {
+    "shape": [
+      9,
+      9
+    ],
+    "sha256": "5f4942b071016823b185c8b6fc5c4c14448a7caeb31a4b253baa44d3745eee98"
+  },
+  "b1": {
+    "shape": [
+      9,
+      9
+    ],
+    "sha256": "e5fa3922f80b9440863c88e6fe3ead6dd31a49e1716fd58082a2a6a871e062b8"
+  },
+  "b2": {
+    "shape": [
+      9,
+      9
+    ],
+    "sha256": "d3050820c007f73943b50fe459aa158012986a6f1d343c13e9e08c58a9f0ad0f"
+  },
+  "b3": {
+    "shape": [
+      9,
+      9
+    ],
+    "sha256": "67b5b2158757ca4e4e4744698ce2afafcc495602f526bb0a84904011e6fcfad1"
+  },
+  "mtx": {
+    "shape": [
+      4,
+      4
+    ],
+    "sha256": "daf89bc9f199897c78b1836e92023aaf24cbc7c873d2265ea0c86d4a73d2be8a"
+  },
+  "harmonics": {
+    "shape": [
+      1,
+      2
+    ],
+    "sha256": "df05c72cdcfe99ccd882da2c3bc3baa09f168f62109ccac2298e4a99a086828f"
+  }
+}

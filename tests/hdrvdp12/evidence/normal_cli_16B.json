@@ -1,0 +1,371 @@
+[
+  {
+    "case": "blackwell_01",
+    "seconds": 3.7809999999881256,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 8.526512829121202e-14,
+        "bitwise": false
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 9.547918011776346e-15,
+        "bitwise": false
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.2093438190040615e-14,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.428301921180264e-13,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 7.049916206369744e-14,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "bfc408eebafbf4cf26bd042bea16dd3404d32bb21ef68e2ede8844ed141fac39",
+    "input_sha256": "47d0eff55eef67b588821032851c88cad2876ee5b6474ca76652e6d1851a1c60",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "foley_01",
+    "seconds": 1.4530000000086147,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 8.526512829121202e-14,
+        "bitwise": false
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.0658141036401503e-13,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.7355895326763857e-13,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 7.538414337204813e-14,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "e71ff4e87bf77336eeb7e15cb3dd1135e3f6c59dd44e1c55ceb8bd4603d71120",
+    "input_sha256": "5ba5f25405703c13d1a69543fb5183d9ae9bfd7b13e30e3f64d6d8b90f7075d4",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "modelfest_01",
+    "seconds": 2.0929999999934807,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 9.947598300641403e-14,
+        "bitwise": false
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 6.661338147750939e-16,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 8.326672684688674e-15,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 4.107825191113079e-15,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "09033e563f50713e7eab214c9a8fa1baadcec7c8621d000be51425a15a2a5906",
+    "input_sha256": "e27d1f6a7fe414f6b90f9ddf2f1a81cb9d1b7a87fbe728e43f94b205a8843d39",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "nachmias_01",
+    "seconds": 2.327999999979511,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.089623183347932e-17,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.754781216167789e-16,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.220446049250313e-16,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "890514f43a5e6bf22f5e7d165b0731813e98380f1af5bfcae0f9b23aaf869b67",
+    "input_sha256": "1af7b6ab3deeab2e01d4086ce474b2e0befcd0b64dfc86ad5d87b8b1934ffb7a",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "rovamo_01",
+    "seconds": 2.172000000020489,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 3.3306690738754696e-16,
+        "bitwise": false
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 5.421010862427522e-16,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.1751450507135885e-14,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 8.104628079763643e-15,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "36ba4cccf867778a6db8ebc7154429defc591ff42aa1d31757b0cb60924a02f4",
+    "input_sha256": "ce3b1f778ebc7902599ea71cda417a42dc65e085f1e86129288ca9dc5318e258",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "color_glare_01",
+    "seconds": 2.7809999999881256,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.7342223537368815e-18,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 3.4897757426877174e-18,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.1102230246251565e-16,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "6d509b5ef1dbf021993a6ec73720d3d5e3fe4f694069624632effa3186d1a8c4",
+    "input_sha256": "3f9bfdd15ee4ec568a24b7a00ec4a3084c1dc06b74b8f9e91dba5525a9ef9538",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "complexfest_01",
+    "seconds": 3.5940000000118744,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.842170943040401e-14,
+        "bitwise": false
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.887379141862766e-15,
+        "bitwise": false
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.1102230246251565e-14,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.8199664825478976e-14,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.3100631690576847e-14,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "5cd8d6dfc642eb4d0c7e276e73ccd2e4da84c25dba0d1b2ac6251def47d70bd3",
+    "input_sha256": "0aea6984c55fcc0bccd758ef6a6856c2c9237570539c3563953e3f2f9687f6b1",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "csfflat_01",
+    "seconds": 3.687000000005355,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 0.0,
+        "bitwise": true
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.1102230246251565e-16,
+        "bitwise": false
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 4.440892098500626e-16,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 1.3766765505351941e-14,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 6.5503158452884236e-15,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "58d34fc44ac7743bbe59718580eaeef28291b8d3514dbfbe50ad02a5f642124a",
+    "input_sha256": "11859a0eea067bca310e4aa19f6797138699c58fec0c9660f587f9475bad8e20",
+    "bitwise_16AR": true
+  },
+  {
+    "case": "csfla_01",
+    "seconds": 3.4060000000172295,
+    "strict": true,
+    "fields": {
+      "Q": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 2.842170943040401e-14,
+        "bitwise": false
+      },
+      "P_det": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 8.881784197001252e-16,
+        "bitwise": false
+      },
+      "C_max": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 3.9968028886505635e-15,
+        "bitwise": false
+      },
+      "C_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 9.547918011776346e-15,
+        "bitwise": false
+      },
+      "P_map": {
+        "passed": true,
+        "bad": 0,
+        "max_abs": 4.884981308350689e-15,
+        "bitwise": false
+      }
+    },
+    "bitwise_14MR": true,
+    "final_sha256": "a699aa09d4d102272a9c721a0467ca8e564194bd398529aa401f9033ccb0e3ce",
+    "input_sha256": "918f8c5c165a2a3e1fb0153af31644570feae6ac9e6449d76194f14f5e08160c",
+    "bitwise_16AR": true
+  }
+]

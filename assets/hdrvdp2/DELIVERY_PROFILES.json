@@ -1,0 +1,164 @@
+[
+  {
+    "profile": "blackwell_01",
+    "path": "assets/hdrvdp2/cli_profiles/blackwell_01",
+    "ppd": 120.0,
+    "surround": 2161.823343,
+    "display": "d65",
+    "prior_phase": "14H",
+    "hashes": {
+      "spectral.bin": "aac3f2874daf3b7b7997cb79210666f966bcf8e3ae0f2712800205de651be7f9",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "7698d815e054048398bf68be6d4326985ec237d3f4ce284bd6e2c9d6a6e64877",
+      "surround.bin": "ec4cb57696b66c30616891d303b81d1d287990c66b6c75778b38723cb7b98586"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "foley_01",
+    "path": "assets/hdrvdp2/cli_profiles/foley_01",
+    "ppd": 30.0,
+    "surround": 1e-05,
+    "display": "d65",
+    "prior_phase": "14H",
+    "hashes": {
+      "spectral.bin": "aac3f2874daf3b7b7997cb79210666f966bcf8e3ae0f2712800205de651be7f9",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "a827e4417540fc849adba7a1cf2aed615e107096abbe020598301bae54518cbe",
+      "surround.bin": "2222dc29f184b5ab32d3eb7e14b2f553a6cccc385196b15f5fb66a28435601b4"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "modelfest_01",
+    "path": "assets/hdrvdp2/cli_profiles/modelfest_01",
+    "ppd": 120.0,
+    "surround": 30.0,
+    "display": "crt",
+    "prior_phase": "14H",
+    "hashes": {
+      "spectral.bin": "6fee29b8a9bc0cb091726a8634a3e1bcf313819dabf24a031b576455b690d8e5",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "7698d815e054048398bf68be6d4326985ec237d3f4ce284bd6e2c9d6a6e64877",
+      "surround.bin": "a6eb657cf3aab7d4083b6f0eca93d6e4726d1db995b090f29decf45f2376682d"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "nachmias_01",
+    "path": "assets/hdrvdp2/cli_profiles/nachmias_01",
+    "ppd": 60.0,
+    "surround": 30.0,
+    "display": "crt",
+    "prior_phase": "14H",
+    "hashes": {
+      "spectral.bin": "6fee29b8a9bc0cb091726a8634a3e1bcf313819dabf24a031b576455b690d8e5",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "fc81194f048b094c94e6b372bae97b999c9011ba55a8ff86a896245bd93c1021",
+      "surround.bin": "a6eb657cf3aab7d4083b6f0eca93d6e4726d1db995b090f29decf45f2376682d"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "rovamo_01",
+    "path": "assets/hdrvdp2/cli_profiles/rovamo_01",
+    "ppd": 4.0,
+    "surround": 50.0,
+    "display": "d65",
+    "prior_phase": "14H",
+    "hashes": {
+      "spectral.bin": "aac3f2874daf3b7b7997cb79210666f966bcf8e3ae0f2712800205de651be7f9",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "e463e15b765c054efc64d77cfb5e23b09f19a92525c27250d04af170752357ca",
+      "surround.bin": "fe555d486cc8379252e92fe7c97b5e5b603a97a9f965105cfd169a1ab4327fb9"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "color_glare_01",
+    "path": "assets/hdrvdp2/cli_profiles/color_glare_01",
+    "ppd": 7.813313,
+    "surround": 3e-05,
+    "display": "led-lcd-srgb",
+    "prior_phase": "14L",
+    "hashes": {
+      "spectral.bin": "7c34692bf668cc4ad8d927ac480508c7fce9b357e6dfd09e97b9ed6607a7e55e",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "af9a414c40672fd8977f9c5d67c6a13c5214ad059e770f6fed0f43a2b28baa93",
+      "surround.bin": "e1f26135f3d316f004df1ff0a0a1c96a0ab2d5e4b77ae4868d7801e40c00f7ff"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "complexfest_01",
+    "path": "assets/hdrvdp2/cli_profiles/complexfest_01",
+    "ppd": 60.0,
+    "surround": 50.0,
+    "display": "led-lcd-srgb",
+    "prior_phase": "14L",
+    "hashes": {
+      "spectral.bin": "7c34692bf668cc4ad8d927ac480508c7fce9b357e6dfd09e97b9ed6607a7e55e",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "fc81194f048b094c94e6b372bae97b999c9011ba55a8ff86a896245bd93c1021",
+      "surround.bin": "fe555d486cc8379252e92fe7c97b5e5b603a97a9f965105cfd169a1ab4327fb9"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "csfflat_01",
+    "path": "assets/hdrvdp2/cli_profiles/csfflat_01",
+    "ppd": 60.0,
+    "surround": 10.0,
+    "display": "led-lcd-srgb",
+    "prior_phase": "14L",
+    "hashes": {
+      "spectral.bin": "7c34692bf668cc4ad8d927ac480508c7fce9b357e6dfd09e97b9ed6607a7e55e",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "fc81194f048b094c94e6b372bae97b999c9011ba55a8ff86a896245bd93c1021",
+      "surround.bin": "24b1f4ef66b650ff816e519b01742ff1753733d36e1b4c3e3b52743168915b1f"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  },
+  {
+    "profile": "csfla_01",
+    "path": "assets/hdrvdp2/cli_profiles/csfla_01",
+    "ppd": 64.0,
+    "surround": 150.0,
+    "display": "led-lcd-srgb",
+    "prior_phase": "14L",
+    "hashes": {
+      "spectral.bin": "7c34692bf668cc4ad8d927ac480508c7fce9b357e6dfd09e97b9ed6607a7e55e",
+      "jnd_model.bin": "235c8608bd99b124108f81299f3cd54de916864b71756c4cca4aad0876f20566",
+      "csf_model.bin": "db324653b978536944b0ab746de52e0d2482beb910a25c0e4d449de85f52f141",
+      "constants.bin": "2b7c83932c2c585aecd265aab93a963f019814db9b3525b5db7a111c9abf997f",
+      "quality.bin": "a13f9116ec3d53893e3edf5fb506acd54c15469a994572ab15a00acee41c71ec",
+      "mtf_settings.bin": "63b00cce28e33f99b7d6455581ba1c7a49934cccd9cb7bf9104cce1c52df665b",
+      "surround.bin": "069aa8e35b07e1bb7fca08dfc625031b32ac80ff75079ae084fef630edf71f8e"
+    },
+    "reference_provenance": "16B profile; fixed viewing conditions; not universal calibration"
+  }
+]

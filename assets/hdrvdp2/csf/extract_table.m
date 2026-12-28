@@ -1,0 +1,1 @@
+a=argv(); root=fullfile(getenv('LOCALAPPDATA'),'IQM_HDRVDP2','VDP2_01C_20261223_102235','reference_octave'); addpath(genpath(root)); p=hdrvdp_parse_options({}); f=fopen(a{1},'wb','ieee-le'); fwrite(f,log10(p.csf_lums),'double'); fwrite(f,p.csf_params(:,2:5).','double'); fclose(f);

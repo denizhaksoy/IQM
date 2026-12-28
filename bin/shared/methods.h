@@ -19,6 +19,8 @@ namespace IQM {
         LPIPS = 6,
         HDRVDP3 = 7,
         LOCAL_ADAPT = 8,
+        HDRVDP1 = 9,
+        HDRVDP2 = 10,
     };
 
     std::string method_name(const Method &method);
